@@ -9,6 +9,30 @@
   },
   "versions": [
     {
+      "version": "0.9.4",
+      "date": "2026-11-29",
+      "notes": {
+        "added": [
+          "Linked pull requests: Sessions show the GitHub pull requests they touched, with live status, checks and review, and the session list finds sessions by pull request",
+          "Readable tool calls: Claude Code task lists show as checklists, and shell and JSON tool results are formatted"
+        ],
+        "changed": [
+          "Lighter live refresh: Auto-refresh uses far less CPU and reads each changed session once",
+          "Model pricing: Copilot and Claude Code rates refreshed for November 2026, with new GPT, Claude, Gemini and MAI models",
+          "Session list remembers your view: Sort order and filters are kept across restarts",
+          "One-time re-index: Existing sessions re-index once on first launch to pick up these changes"
+        ],
+        "fixed": [
+          "Conversation and Timeline: Replies sit between their tool calls, and times show their date across days",
+          "Analytics accuracy: Ranges, daily totals and rebuilds agree with the sessions they cover",
+          "Search: Every session finishes indexing, and View in session lands on the matching tool call",
+          "Export: Markdown exports summarize every tool call, and presets keep their privacy options",
+          "Smaller fixes: Retry for sessions that fail to open, a tab strip that follows the active tab, and clearer update errors"
+        ]
+      },
+      "requiresReindex": false
+    },
+    {
       "version": "0.9.3",
       "date": "2026-10-18",
       "notes": {
