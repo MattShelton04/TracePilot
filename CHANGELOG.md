@@ -7,6 +7,27 @@ and this project loosely adheres to [Semantic Versioning](https://semver.org/spe
 
 ## [Unreleased]
 
+## [0.9.4] - 2026-11-29
+
+### Added
+
+- **Linked pull requests** — Sessions show the GitHub pull requests they created, updated, merged or reviewed, in the session header, on session cards and in an Overview section with each pull request's other sessions. Open sessions keep each pull request's status, checks and review current through your GitHub CLI sign-in, which you can turn off in Settings → General. Paste a pull request URL or number into the session list search to find its sessions. Existing sessions pick up their links with a one-time re-index on first launch (#1071, #1073, #1082).
+- **Readable tool calls** — Claude Code task lists and plan updates show as status checklists, Copilot CLI's macOS and Linux shell tools show terminal output, and JSON results from MCP and other tools are indented and highlighted (#1072, #1076, #1077).
+
+### Changed
+
+- **Lighter live refresh** — Auto-refresh uses about 60% less CPU when nothing has changed, reads a changed session once instead of twice, and pauses for views that are hidden (#1074, #1089, #1090).
+- **Model pricing** — Copilot and Claude Code rates are refreshed for November 2026, adding GPT-6.1 Terra, GPT-6.2 Astra and Sol, Claude Fable 5.2, Claude Mythos 5.2, four Gemini 4 models and MAI Code 2 and 2 Flash (#1088).
+- **Session list remembers your view** — Sort order and the repository and source filters are kept across restarts, and card footers stay on one line with exact values on hover (#1071, #1083).
+
+### Fixed
+
+- **Conversation and Timeline** — Replies sit between the tool calls they came between, and times show their date when a session runs past midnight or resumes another day. Claude Code slash-command output appears below its command, and sub-tabs keep your scroll position (#1077, #1079, #1081, #1084, #1086).
+- **Analytics accuracy** — Custom ranges include runs from sessions resumed after them, the daily cost adds up to the headline, and errors land on the day they happened. Rebuilding analytics works for Claude Code–only users and keeps your filters (#1070, #1073, #1075, #1078, #1080, #1085, #1086).
+- **Search** — Sessions with blank or NUL-filled tool output now finish indexing and become searchable. View in session lands on the matching tool call with its output showing, and results show local times (#1074, #1079, #1081, #1087, #1089).
+- **Export** — Markdown exports summarize every tool call with the app's tool names, and redaction covers skill contents and Windows paths with spaces. Presets keep their privacy options, and a failed export no longer leaves an empty or broken file (#1072, #1077, #1078, #1080, #1081, #1084, #1087).
+- **Smaller fixes** — A session that fails to open offers Retry, the tab strip keeps the active session in view, numbers round into the next unit ("1M", "1m 0s"), Reset Everything clears all remembered state, and update-check errors say what went wrong (#1074, #1082, #1083, #1086).
+
 ## [0.9.3] - 2026-10-18
 
 ### Added
