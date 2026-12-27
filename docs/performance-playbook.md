@@ -124,6 +124,9 @@ $probe = '.\target\release\examples\indexing_workloads.exe'
 ```
 
 Pass `-` for a source to leave it out (Copilot only is the regression check).
+For a single-command cross-platform (Linux, macOS, Windows) synthetic benchmark
+run combining `indexing_workloads` and `search_query_probe` with optional
+`--baseline-bin-dir` comparison, run `node scripts/perf/synthetic-suite.mjs`.
 For a growing live session, null one session's `source_fingerprint` and
 `search_source_fingerprint` in the copy, then run `incr` (a refresh while
 search is stale) or `tick` (a refresh while search is up to date, the usual

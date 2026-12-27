@@ -128,3 +128,24 @@ on Windows are unreliable, so there is no safe "unused for N days" pruning.
 - `pwsh -File scripts/clean.ps1 -Full` (or `cargo clean`) resets `target/`.
   Run it periodically on long-lived checkouts; with sccache the rebuild is
   mostly cache hits.
+
+## Cloud / Linux headless development
+
+Cloud agents and Linux contributors can build, test, lint, regenerate IPC
+bindings, and run headless Rust benchmarks without a Windows desktop:
+
+```bash
+bash scripts/setup-linux.sh
+pnpm check:changed
+node scripts/perf/synthetic-suite.mjs --scale large
+```
+
+- **Supported headlessly on Linux:** `cargo test`, `cargo clippy`,
+  `pnpm gen:bindings`, `pnpm check:changed`, Vitest (`@tracepilot/client`,
+  `apps/desktop`), Biome, and release probes (`indexing_workloads`,
+  `performance_probe`, `search_query_probe`, `index_probe`, Criterion).
+- **Requires a local Windows machine:** launching the real desktop WebView2 app
+  (`pnpm app:start`), driving UI automation (`pnpm pw`), native desktop
+  measurements (`scripts/perf/desktop.mjs`), Windows file-locking / index-reset
+  verification, and testing against a maintainer's private `-RealData` corpus.
+
