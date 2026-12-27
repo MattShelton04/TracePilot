@@ -1,4 +1,4 @@
-import { IPC_EVENTS, listSessions } from "@tracepilot/client";
+import { getRunningSessions, IPC_EVENTS, listSessions } from "@tracepilot/client";
 import {
   type PullRequestRef,
   resolveSessionSource,
@@ -8,6 +8,7 @@ import {
 import { defineStore } from "pinia";
 import { computed, ref, shallowRef } from "vue";
 import { useScopedEventListener } from "@/composables/useScopedEventListener";
+import { isNoopIndexingFinished } from "@/utils/indexingEvents";
 import { usePreferencesStore } from "./preferences";
 import {
   buildSearchFieldCache,
@@ -138,6 +139,7 @@ export const useSessionsStore = defineStore("sessions", () => {
     indexing,
     error,
     fetchAllSessions: () => listSessions(),
+    fetchRunningSessions: () => getRunningSessions(),
   });
 
   function setSortBy(option: SortOption) {
@@ -187,7 +189,8 @@ export const useSessionsStore = defineStore("sessions", () => {
 
   // Passes and source purges (turning Claude Code on or off) change the
   // list; keep the loaded list and the sidebar count in step with the index.
-  const watchIndexUpdates = useScopedEventListener(IPC_EVENTS.INDEXING_FINISHED, () => {
+  const watchIndexUpdates = useScopedEventListener(IPC_EVENTS.INDEXING_FINISHED, (event) => {
+    if (isNoopIndexingFinished(event)) return;
     void lifecycle.refreshAfterIndexPass();
   });
 

@@ -135,7 +135,7 @@ pub fn reindex_search_content_covered(
             total,
             source: None,
         });
-        return Ok(PassCoverage::new(scope, passes.len(), total, 0, skipped));
+        return Ok(PassCoverage::new(scope, passes.len(), total, 0, skipped, 0));
     }
 
     let mut indexed = 0;
@@ -190,6 +190,7 @@ pub fn reindex_search_content_covered(
         total,
         indexed,
         skipped,
+        0,
     ))
 }
 

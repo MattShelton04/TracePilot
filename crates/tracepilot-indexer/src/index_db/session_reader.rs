@@ -103,6 +103,32 @@ impl IndexDb {
         Ok(ids)
     }
 
+    /// Return only `(id, source, path)` for every indexed session of a known
+    /// source — used by lightweight liveness polling to avoid reading
+    /// summaries, metrics, and linked pull requests.
+    pub fn list_session_liveness_targets(
+        &self,
+    ) -> Result<Vec<(SessionId, SessionSource, PathBuf)>> {
+        let mut stmt = self
+            .conn
+            .prepare_cached("SELECT id, source, path FROM sessions")?;
+        let rows = stmt.query_map([], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+            ))
+        })?;
+        let mut targets = Vec::new();
+        for row in rows {
+            let (id, source, path) = row?;
+            if let Some(source) = SessionSource::from_stored(&source) {
+                targets.push((SessionId::from_validated(id), source, PathBuf::from(path)));
+            }
+        }
+        Ok(targets)
+    }
+
     /// Get a session's filesystem path from the index.
     ///
     /// Accepts a validated [`SessionId`]; internal queries bind the inner

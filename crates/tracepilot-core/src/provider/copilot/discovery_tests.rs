@@ -120,3 +120,39 @@ fn discovery_preserves_directory_symlink_handling() {
     assert!(direct[0].has_events_jsonl);
     assert_eq!(located[0].source_bytes_hint, 10);
 }
+
+#[test]
+fn liveness_many_parallel_preserves_order_and_stale_lock_filtering() {
+    use filetime::FileTime;
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let active_indices = [3usize, 17, 39];
+    let stale_index = 25usize;
+    for i in 0..40usize {
+        let dir = root.join(format!("00000000-0000-4000-8000-{i:012}"));
+        fs::create_dir(&dir).unwrap();
+        if active_indices.contains(&i) {
+            fs::write(dir.join("inuse.9999.lock"), "").unwrap();
+        } else if i == stale_index {
+            let lock = dir.join("inuse.8888.lock");
+            fs::write(&lock, "").unwrap();
+            let old = FileTime::from_system_time(
+                std::time::SystemTime::now() - std::time::Duration::from_secs(48 * 60 * 60),
+            );
+            filetime::set_file_mtime(&lock, old).unwrap();
+        }
+    }
+    let provider = CopilotProvider::new(root);
+    let located = provider.discover(&|| false).unwrap();
+    assert_eq!(located.len(), 40);
+    let states = provider.liveness_many(&located);
+    assert_eq!(states.len(), 40);
+    for (i, state) in states.iter().enumerate() {
+        let is_running = matches!(state, Liveness::Running { .. });
+        assert_eq!(
+            is_running,
+            active_indices.contains(&i),
+            "unexpected liveness for index {i}: {state:?}"
+        );
+    }
+}

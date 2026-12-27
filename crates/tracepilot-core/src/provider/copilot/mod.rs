@@ -226,6 +226,46 @@ impl SessionProvider for CopilotProvider {
         }
     }
 
+    /// Check lock files across threads for large session lists so listing or
+    /// polling 1,000+ Copilot sessions stays I/O-parallel without adding a
+    /// crate dependency.
+    fn liveness_many(&self, sessions: &[SessionLocator]) -> Vec<Liveness> {
+        const PARALLEL_THRESHOLD: usize = 32;
+        if sessions.len() < PARALLEL_THRESHOLD {
+            return sessions.iter().map(|s| self.liveness(s)).collect();
+        }
+        let workers = std::thread::available_parallelism()
+            .map(|n| n.get())
+            .unwrap_or(1)
+            .clamp(1, 8)
+            .min(sessions.len());
+        if workers <= 1 {
+            return sessions.iter().map(|s| self.liveness(s)).collect();
+        }
+        let chunk_size = sessions.len().div_ceil(workers);
+        std::thread::scope(|scope| {
+            let handles: Vec<_> = sessions
+                .chunks(chunk_size)
+                .map(|chunk| {
+                    scope.spawn(move || {
+                        chunk
+                            .iter()
+                            .map(|session| self.liveness(session))
+                            .collect::<Vec<_>>()
+                    })
+                })
+                .collect();
+            let mut out = Vec::with_capacity(sessions.len());
+            for (handle, chunk) in handles.into_iter().zip(sessions.chunks(chunk_size)) {
+                match handle.join() {
+                    Ok(part) => out.extend(part),
+                    Err(_) => out.extend(chunk.iter().map(|s| self.liveness(s))),
+                }
+            }
+            out
+        })
+    }
+
     fn artifacts(&self, session: &SessionLocator) -> Result<SessionArtifacts> {
         let dir = &session.primary_path;
         let paths = SessionPaths::from_root(dir);

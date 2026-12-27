@@ -86,7 +86,8 @@ export function createSearchExecutor(deps: SearchExecutorDeps): SearchExecutor {
           source: merged.source,
         };
         // The facets count the sessions behind every page. Another page of the
-        // same search keeps its count; anything else waits for its own facets.
+        // same search keeps its count and skips re-fetching identical facets;
+        // anything else (or an index invalidation) waits for its own facets.
         const countKey = JSON.stringify([
           facetQuery,
           facetFilters,
@@ -94,7 +95,11 @@ export function createSearchExecutor(deps: SearchExecutorDeps): SearchExecutor {
           dateFromUnix,
           dateToUnix,
           response.totalCount,
+          f.getCacheGeneration(),
         ]);
+        if (countKey === sessionCountKey && f.facets.value !== null) {
+          return;
+        }
         if (countKey !== sessionCountKey) q.facetSessionCount.value = null;
         void f.fetchFacets(facetQuery, facetFilters).then((applied) => {
           // Only facets for the results on screen, counting the same matches.

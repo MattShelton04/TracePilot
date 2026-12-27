@@ -109,28 +109,31 @@ pub(crate) fn discover_session_directories(
 /// that the session has recent activity (events.jsonl or lock file modified within
 /// the last 24 hours). If both are stale, we treat the session as inactive.
 pub fn has_lock_file(session_dir: &Path) -> bool {
-    let has_lock = std::fs::read_dir(session_dir)
-        .map(|entries| {
-            entries.filter_map(|e| e.ok()).any(|e| {
-                let name = e.file_name();
-                let name = name.to_string_lossy();
-                name.starts_with("inuse.") && name.ends_with(".lock")
-            })
-        })
-        .unwrap_or(false);
+    let Ok(entries) = std::fs::read_dir(session_dir) else {
+        return false;
+    };
 
-    if !has_lock {
+    let mut lock_paths = Vec::new();
+    for entry in entries.filter_map(|e| e.ok()) {
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        if name.starts_with("inuse.") && name.ends_with(".lock") {
+            lock_paths.push(entry.path());
+        }
+    }
+
+    if lock_paths.is_empty() {
         return false;
     }
 
     // Lock file exists — check for recent activity to filter stale locks
-    has_recent_activity(session_dir)
+    has_recent_activity(session_dir, &lock_paths)
 }
 
 /// Check if a session has recent file activity within the staleness threshold.
 /// Returns true if any key session file has been modified recently, or if we
 /// can't determine mtime (fail-open to avoid false negatives).
-fn has_recent_activity(session_dir: &Path) -> bool {
+fn has_recent_activity(session_dir: &Path, lock_paths: &[PathBuf]) -> bool {
     let now = SystemTime::now();
     let session_paths = crate::paths::SessionPaths::from_root(session_dir);
 
@@ -139,18 +142,9 @@ fn has_recent_activity(session_dir: &Path) -> bool {
         return true;
     }
 
-    // Check lock file mtime as fallback
-    if let Ok(entries) = std::fs::read_dir(session_dir) {
-        for entry in entries.filter_map(|e| e.ok()) {
-            let name = entry.file_name();
-            let name_str = name.to_string_lossy();
-            if name_str.starts_with("inuse.")
-                && name_str.ends_with(".lock")
-                && is_file_recent(&entry.path(), now)
-            {
-                return true;
-            }
-        }
+    // Check lock file mtime as fallback using paths already collected above
+    if lock_paths.iter().any(|path| is_file_recent(path, now)) {
+        return true;
     }
 
     // Both are stale or unreadable — treat as inactive

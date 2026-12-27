@@ -38,6 +38,8 @@ export type {
   FileVersionContent,
   FormatNameCountDto,
   GitInfo,
+  IndexingFinishedPayload,
+  RunningSessionState,
   SourceFormatDiagnostics,
   UpdateCheckResult,
   ValidateSessionDirResult,

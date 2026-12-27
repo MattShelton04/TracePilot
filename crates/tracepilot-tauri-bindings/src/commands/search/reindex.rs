@@ -68,7 +68,7 @@ pub(crate) async fn run_incremental_reindex(
 
     let result = tokio::task::spawn_blocking(move || {
         let _permit = permit;
-        sweep.purge_disabled_sources();
+        let purged = sweep.purge_disabled_sources();
         // Readers wait for a build that starts from an empty index rather
         // than serving partial results or scanning every session from disk.
         let _initial = open_index_db(&index_path)
@@ -78,6 +78,7 @@ pub(crate) async fn run_incremental_reindex(
         let app_fallback = app_handle.clone();
         // Every session found fresh: this pass can't have left search stale.
         let mut nothing_changed = false;
+        let mut index_changed = true;
         let mut handoff = None;
         let on_progress = |progress: &tracepilot_indexer::IndexingProgress| {
             emit_indexing_progress(&app_handle, progress);
@@ -91,6 +92,7 @@ pub(crate) async fn run_incremental_reindex(
         let res = match pass {
             Ok((pass, search)) => {
                 nothing_changed = pass.complete && pass.indexed == 0;
+                index_changed = !pass.complete || pass.indexed > 0 || pass.pruned > 0 || purged > 0;
                 handoff = search;
                 Ok((pass.indexed, pass.indexed + pass.skipped))
             }
@@ -105,24 +107,38 @@ pub(crate) async fn run_incremental_reindex(
         };
         tracing::debug!(
             elapsed_ms = start.elapsed().as_millis(),
+            index_changed,
             "reindex_sessions Phase 1 wall time"
         );
         // Publish the result before the permit drops so queued callers see it.
         if let Ok(counts) = res {
             gates_for_job.jobs().complete_job(seq, counts);
         }
-        (res, nothing_changed, handoff)
+        (res, nothing_changed, index_changed, handoff)
     })
     .await;
 
+    let index_changed = result
+        .as_ref()
+        .map(|(_, _, changed, _)| *changed)
+        .unwrap_or(true);
     // Before views hear about it, so their refetch never reads a cached value.
-    invalidate_index_read_caches();
-    emit_best_effort(app, crate::events::INDEXING_FINISHED, ());
+    // Skip invalidating read caches when nothing was indexed, pruned, or purged.
+    if index_changed {
+        invalidate_index_read_caches();
+    }
+    emit_best_effort(
+        app,
+        crate::events::INDEXING_FINISHED,
+        crate::types::IndexingFinishedPayload {
+            changed: index_changed,
+        },
+    );
 
     // Anything but a pass that found every session fresh (indexed sessions,
     // a session it could not write, a source it could not list, a failure
     // after some batches committed) may leave search content stale.
-    let (result, nothing_changed, handoff) = match result {
+    let (result, nothing_changed, _, handoff) = match result {
         Ok(outcome) => outcome,
         Err(error) => {
             gates.jobs().mark_search_dirty();
@@ -178,7 +194,11 @@ pub(crate) async fn run_source_reindex(
     })
     .await;
     invalidate_index_read_caches();
-    emit_best_effort(app, crate::events::INDEXING_FINISHED, ());
+    emit_best_effort(
+        app,
+        crate::events::INDEXING_FINISHED,
+        crate::types::IndexingFinishedPayload { changed: true },
+    );
 
     let result = result?;
     // Search covers every source, not just this one. If a search pass is
@@ -288,7 +308,11 @@ pub async fn reindex_sessions_full(
     .await;
 
     invalidate_index_read_caches();
-    emit_best_effort(&app, crate::events::INDEXING_FINISHED, ());
+    emit_best_effort(
+        &app,
+        crate::events::INDEXING_FINISHED,
+        crate::types::IndexingFinishedPayload { changed: true },
+    );
 
     let (result, search_permit) = result?;
     if result.is_ok() {

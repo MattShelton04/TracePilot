@@ -19,7 +19,7 @@ use specta_typescript::Typescript;
 use tauri_specta::Builder;
 
 use crate::error::ErrorCode;
-use crate::types::IndexingProgressPayload;
+use crate::types::{IndexingFinishedPayload, IndexingProgressPayload};
 use tracepilot_orchestrator::bridge::manager::BridgeMetricsSnapshot;
 use tracepilot_orchestrator::context_capture::CaptureProgress;
 
@@ -41,6 +41,7 @@ pub fn export(out_path: &Path) -> Result<(), Box<dyn std::error::Error>> {
         .commands(tauri_specta::collect_commands![
             crate::commands::sdk::sdk_bridge_metrics,
             crate::commands::session::list_sessions,
+            crate::commands::session::get_running_sessions,
             crate::commands::session::check_session_freshness,
             crate::commands::session::get_session_file_history,
             crate::commands::session::get_session_file_version,
@@ -77,6 +78,7 @@ pub fn export(out_path: &Path) -> Result<(), Box<dyn std::error::Error>> {
         .typ::<ErrorCode>()
         .typ::<BridgeMetricsSnapshot>()
         .typ::<CaptureProgress>()
+        .typ::<IndexingFinishedPayload>()
         .typ::<IndexingProgressPayload>();
 
     tracepilot_core::utils::fs::ensure_parent_dir(out_path)?;

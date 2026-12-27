@@ -86,29 +86,34 @@ impl IndexTarget {
     /// Delete the rows of every source this configuration disables. Disabling
     /// a source purges it already; this repairs a purge that failed or was
     /// interrupted. A source enabled since the capture is left alone.
-    pub fn purge_disabled_sources(&self) {
+    /// Returns the total number of session rows removed.
+    pub fn purge_disabled_sources(&self) -> usize {
         let disabled: Vec<_> = SessionSource::ALL
             .into_iter()
             .filter(|source| !self.enabled.contains(source))
             .collect();
         if disabled.is_empty() || !self.index_path.exists() {
-            return;
+            return 0;
         }
         let db = match IndexDb::open_or_create(&self.index_path) {
             Ok(db) => db,
             Err(error) => {
                 tracing::warn!(error = %error, "Could not open the index to purge sources");
-                return;
+                return 0;
             }
         };
+        let mut total_purged = 0;
         for source in disabled {
             match db.purge_source(source, &|| self.scope.is_current(source)) {
                 Ok(0) => {}
-                Ok(purged) => tracing::info!(
-                    source = source.as_str(),
-                    purged,
-                    "Purged sessions of a disabled source"
-                ),
+                Ok(purged) => {
+                    total_purged += purged;
+                    tracing::info!(
+                        source = source.as_str(),
+                        purged,
+                        "Purged sessions of a disabled source"
+                    );
+                }
                 Err(error) => tracing::debug!(
                     source = source.as_str(),
                     error = %error,
@@ -116,6 +121,7 @@ impl IndexTarget {
                 ),
             }
         }
+        total_purged
     }
 
     /// Recheck after acquiring the search permit. Reset and relocation own

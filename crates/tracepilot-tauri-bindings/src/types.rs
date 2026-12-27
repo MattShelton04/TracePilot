@@ -216,11 +216,28 @@ pub struct ProviderMetricsStatus {
     pub metrics_partial: bool,
 }
 
-#[derive(Debug, Serialize, specta::Type)]
+#[derive(Debug, Clone, Serialize, specta::Type, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct ProviderRunState {
     #[specta(optional)]
     pub run_status: tracepilot_core::provider::RunStatus,
+}
+
+/// Compact liveness entry for a currently running session.
+#[derive(Debug, Clone, Serialize, specta::Type, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct RunningSessionState {
+    pub id: SessionId,
+    #[serde(default, flatten)]
+    pub run_state: Option<ProviderRunState>,
+}
+
+/// Payload emitted with `INDEXING_FINISHED` so views can skip redundant
+/// cache invalidations and refetches when an incremental pass changed nothing.
+#[derive(Debug, Clone, Copy, Serialize, specta::Type, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct IndexingFinishedPayload {
+    pub changed: bool,
 }
 
 #[derive(Debug, Serialize)]

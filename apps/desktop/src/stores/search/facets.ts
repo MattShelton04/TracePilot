@@ -45,6 +45,8 @@ export function createFacetsSlice(q: QuerySlice) {
 
   /** Timestamp of the last unfiltered facets fetch — prevents redundant round-trips on re-navigation. */
   let facetsLastFetchedAt = 0;
+  /** Bumped on index invalidation so pagination knows cached facets are stale. */
+  let cacheGeneration = 0;
   const FACETS_CACHE_TTL_MS = 2 * 60 * 1000;
 
   /** Resolves to the facets this call applied, or null if it applied none. */
@@ -131,9 +133,14 @@ export function createFacetsSlice(q: QuerySlice) {
     });
   }
 
-  /** Invalidate the facets cache so the next unfiltered fetch always runs (e.g. after reindex). */
+  /** Invalidate the facets cache so the next fetch always runs (e.g. after reindex). */
   function invalidateFacetsCache() {
     facetsLastFetchedAt = 0;
+    cacheGeneration += 1;
+  }
+
+  function getCacheGeneration(): number {
+    return cacheGeneration;
   }
 
   async function fetchStats() {
@@ -176,6 +183,7 @@ export function createFacetsSlice(q: QuerySlice) {
     fetchStats,
     fetchFilterOptions,
     invalidateFacetsCache,
+    getCacheGeneration,
   };
 }
 

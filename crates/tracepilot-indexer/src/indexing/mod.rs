@@ -36,6 +36,7 @@ pub use search::{
 pub struct PassCoverage {
     pub indexed: usize,
     pub skipped: usize,
+    pub pruned: usize,
     pub complete: bool,
 }
 
@@ -46,10 +47,12 @@ impl PassCoverage {
         total: usize,
         indexed: usize,
         skipped: usize,
+        pruned: usize,
     ) -> Self {
         Self {
             indexed,
             skipped,
+            pruned,
             complete: discovered == scope.registry().providers().len()
                 && indexed + skipped == total,
         }
@@ -60,6 +63,7 @@ impl PassCoverage {
         Self {
             indexed,
             skipped: 0,
+            pruned: 0,
             complete: true,
         }
     }
@@ -68,6 +72,7 @@ impl PassCoverage {
         Self {
             indexed,
             skipped,
+            pruned: 0,
             complete: false,
         }
     }

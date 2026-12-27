@@ -206,7 +206,7 @@ fn reindex_sources(
     } else {
         None
     };
-    let (mut indexed, mut skipped) = (0, 0);
+    let (mut indexed, mut skipped, mut pruned) = (0, 0, 0);
     for pass in &passes {
         let source = pass.provider.source();
         tracker.begin_source(source, pass.sessions.len());
@@ -278,13 +278,14 @@ fn reindex_sources(
             }
             Err(error) => return Err(error),
         }
-        prune(&db, scope, pass);
+        pruned += prune(&db, scope, pass);
     }
     // Final 100% emission is guaranteed by is_complete() in emit_if_ready.
 
     tracing::debug!(
         indexed,
         skipped,
+        pruned,
         total,
         incremental,
         elapsed_ms = start.elapsed().as_millis(),
@@ -296,35 +297,39 @@ fn reindex_sources(
         total,
         indexed,
         skipped,
+        pruned,
     ))
 }
 
 /// Remove a source's sessions that no longer exist, but only after a
-/// complete inventory of its root.
-fn prune(db: &index_db::IndexDb, scope: &IndexScope, pass: &SourcePass) {
+/// complete inventory of its root. Returns the number of pruned rows.
+fn prune(db: &index_db::IndexDb, scope: &IndexScope, pass: &SourcePass) -> usize {
     let source = pass.provider.source();
     if !pass.complete {
-        return;
+        return 0;
     }
     let live_ids: HashSet<&str> = pass.sessions.iter().map(|s| s.id.as_str()).collect();
     match db.prune_source(source, &live_ids, &|| scope.is_current(source)) {
-        Ok(pruned) if pruned > 0 => {
+        Ok(0) => 0,
+        Ok(pruned) => {
             tracing::info!(
                 source = source.as_str(),
                 pruned,
                 "Pruned deleted sessions from index"
             );
+            pruned
         }
         Err(IndexerError::StaleSource { .. }) => {
             tracing::info!(
                 source = source.as_str(),
                 "Source configuration changed; prune rolled back"
             );
+            0
         }
         Err(e) => {
             tracing::warn!(source = source.as_str(), error = %e, "Failed to prune deleted sessions");
+            0
         }
-        _ => {}
     }
 }
 

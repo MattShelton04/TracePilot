@@ -25,6 +25,7 @@ macro_rules! with_ipc_commands {
         $callback! {
             session {
                 list_sessions,
+                get_running_sessions,
                 get_session_detail,
                 get_session_incidents,
                 get_session_pull_requests,
