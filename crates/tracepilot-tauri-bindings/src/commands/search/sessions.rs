@@ -20,7 +20,7 @@ pub async fn search_sessions(
             return Ok(Vec::new());
         }
 
-        let db = tracepilot_indexer::index_db::IndexDb::open_readonly(&index_path)?;
+        let db = crate::helpers::open_pooled_readonly(&index_path)?;
         let indexed = db.search_sessions(&query)?;
         Ok::<_, crate::error::BindingsError>(indexed_sessions_to_list_items(&cfg, indexed))
     })

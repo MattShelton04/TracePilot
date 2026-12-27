@@ -26,7 +26,7 @@ export interface SearchExecutor {
 export function createSearchExecutor(deps: SearchExecutorDeps): SearchExecutor {
   const { query: q, facets: f, guard, recordRecentSearch } = deps;
   /** The search inputs `q.facetSessionCount` was counted for. */
-  let sessionCountKey: string | null = null;
+  let previousPage: { key: string; page: number; facets: typeof f.facets.value } | null = null;
 
   async function executeSearch() {
     const parsed = parseQualifiers(q.query.value);
@@ -48,6 +48,7 @@ export function createSearchExecutor(deps: SearchExecutorDeps): SearchExecutor {
       return;
     }
 
+    const page = q.page.value;
     await runAction({
       loading: q.loading,
       error: q.error,
@@ -86,7 +87,8 @@ export function createSearchExecutor(deps: SearchExecutorDeps): SearchExecutor {
           source: merged.source,
         };
         // The facets count the sessions behind every page. Another page of the
-        // same search keeps its count; anything else waits for its own facets.
+        // same search keeps its count and skips re-fetching identical facets;
+        // anything else (or an index invalidation) waits for its own facets.
         const countKey = JSON.stringify([
           facetQuery,
           facetFilters,
@@ -94,14 +96,27 @@ export function createSearchExecutor(deps: SearchExecutorDeps): SearchExecutor {
           dateFromUnix,
           dateToUnix,
           response.totalCount,
+          f.getCacheGeneration(),
         ]);
-        if (countKey !== sessionCountKey) q.facetSessionCount.value = null;
+        // A remount or another fetch can replace facets independently of results.
+        if (
+          previousPage?.key === countKey &&
+          previousPage.page !== page &&
+          previousPage.facets === f.facets.value &&
+          f.facets.value !== null
+        ) {
+          previousPage.page = page;
+          q.facetSessionCount.value = f.facets.value.sessionCount;
+          return;
+        }
+        if (countKey !== previousPage?.key) q.facetSessionCount.value = null;
+        previousPage = null;
         void f.fetchFacets(facetQuery, facetFilters).then((applied) => {
           // Only facets for the results on screen, counting the same matches.
           if (!applied || q.results.value !== response.results) return;
           const agrees = applied.totalMatches === response.totalCount;
           q.facetSessionCount.value = agrees ? applied.sessionCount : null;
-          sessionCountKey = agrees ? countKey : null;
+          previousPage = agrees ? { key: countKey, page, facets: applied } : null;
         });
       },
     });

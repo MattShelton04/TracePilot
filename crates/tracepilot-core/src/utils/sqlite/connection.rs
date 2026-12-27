@@ -14,11 +14,15 @@ use std::path::Path;
 /// Each caller wraps the returned `rusqlite::Error` in its own error type.
 #[inline]
 pub fn configure_connection(conn: &Connection) -> rusqlite::Result<()> {
+    // Leave mmap to read-only connections. The writer already caches dirty
+    // pages, and a full index pass can also fault in the entire mapped range.
     conn.execute_batch(
         "PRAGMA journal_mode=WAL;
          PRAGMA synchronous=NORMAL;
          PRAGMA foreign_keys=ON;
-         PRAGMA busy_timeout=5000;",
+         PRAGMA busy_timeout=5000;
+         PRAGMA journal_size_limit=67108864;
+         PRAGMA wal_autocheckpoint=4000;",
     )
 }
 

@@ -208,14 +208,18 @@ fn tied_tool_facets_keep_the_legacy_top_twenty() {
         },
     ] {
         for query in [None, Some("benchmark"), Some("ties")] {
-            // Keep the pre-optimization joined GROUP BY/LIMIT as an oracle:
-            // compare order as well as membership where the last place ties.
+            // Compare against the joined GROUP BY/LIMIT oracle with a
+            // deterministic secondary key so rollup, FTS single-pass, and
+            // SQL fallback agree on tie-breaking where the 20th place ties.
             let (sql, params) =
                 SearchQueryBuilder::new("SELECT sc.tool_name, COUNT(*)", query.is_some())
                     .with_optional_fts_match(query)
                     .with_extra_where("sc.tool_name IS NOT NULL")
                     .with_filters(&filters, scope(&db, &filters).as_ref())
-                    .with_group_by("sc.tool_name", Some("ORDER BY COUNT(*) DESC"))
+                    .with_group_by(
+                        "sc.tool_name",
+                        Some("ORDER BY COUNT(*) DESC, sc.tool_name ASC"),
+                    )
                     .with_limit(20)
                     .build();
             let legacy = db
@@ -291,4 +295,30 @@ fn scope(
 ) -> Option<crate::index_db::helpers::RepositoryScope> {
     crate::index_db::helpers::RepositoryScope::resolve(&db.conn, &filters.repositories, true)
         .unwrap()
+}
+
+#[test]
+fn rollup_preserves_null_and_empty_tools_across_update_and_delete() {
+    let (_temp, db) = fixture();
+    let filters = SearchFilters {
+        limit: Some(200),
+        ..Default::default()
+    };
+    db.conn
+        .execute_batch("UPDATE search_content SET tool_name = '' WHERE event_index = 0;")
+        .unwrap();
+    assert_parity(&db, None, &filters);
+    assert_parity(
+        &db,
+        None,
+        &SearchFilters {
+            tool_names: vec![String::new()],
+            ..filters.clone()
+        },
+    );
+    db.conn
+        .execute_batch("DELETE FROM search_content WHERE tool_name = '';")
+        .unwrap();
+    assert_parity(&db, None, &filters);
+    assert_eq!(db.fts_integrity_check().unwrap(), "ok");
 }

@@ -378,12 +378,21 @@ fn three() {}
 
 #[test]
 fn modified_files_include_successful_edits_on_rewound_branches() {
-    let loaded = load(&claude_metrics::rewound_edit());
+    let files = claude_metrics::rewound_edit();
+    let loaded = load(&files);
     let metrics = loaded.summary.shutdown_metrics.unwrap();
     assert_usage(&metrics, OPUS, [3, 0, 0, 3, 3]);
-    let files = metrics.code_changes.and_then(|code| code.files_modified);
-    assert_eq!(files, Some(vec!["src/rewound.rs".into()]));
+    let files_modified = metrics.code_changes.and_then(|code| code.files_modified);
+    assert_eq!(files_modified, Some(vec!["src/rewound.rs".into()]));
     assert!(loaded.events.unwrap().iter().any(|event| {
+        event.raw.event_type == "user"
+            && event.raw.data["toolUseResult"]["filePath"] == "src/rewound.rs"
+    }));
+    // Display loads (`strict = false`) retain native records for the Events tab.
+    let provider = ClaudeCodeProvider::new(files.root.path());
+    let locator = provider.discover(&|| false).unwrap().remove(0);
+    let display_events = provider.load_events(&locator, &|| false).unwrap().unwrap();
+    assert!(display_events.iter().any(|event| {
         event.raw.event_type == "user"
             && event
                 .raw

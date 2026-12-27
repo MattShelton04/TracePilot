@@ -11,16 +11,17 @@ use std::time::{Duration, Instant};
 
 use super::IndexDb;
 
-/// FTS5 pages written per merge step, each step its own transaction. On a
-/// 650 MB index a step takes about 0.2 s, where one `optimize` statement held
-/// the lock for 3 to 12 s.
-const FTS_MERGE_STEP_PAGES: i64 = 500;
-/// A pause between merge steps, so a writer waiting on the lock gets it.
-const FTS_MERGE_YIELD: Duration = Duration::from_millis(20);
-/// Bounds one pass; that 650 MB index merges in about 40 steps and 9 s. A
-/// write to the FTS index between steps makes FTS5 start the merge over, so
-/// without a budget a busy index could keep the loop rewriting segments. A
-/// pass that stops early leaves a valid index; the next maintenance resumes.
+/// FTS5 pages written per merge step, each step its own transaction. Larger
+/// steps cut transaction and WAL churn by 4x while staying well under the
+/// 5 s busy timeout (~50-150 ms per step even on large indexes).
+const FTS_MERGE_STEP_PAGES: i64 = 2_000;
+/// Short yield between merge steps so any waiting writer can acquire the lock
+/// without burning hundreds of milliseconds of idle sleep on uncontended builds.
+const FTS_MERGE_YIELD: Duration = Duration::from_millis(2);
+/// Bounds one pass; that 650 MB index merges in about 10 steps. A write to the
+/// FTS index between steps makes FTS5 start the merge over, so without a budget
+/// a busy index could keep the loop rewriting segments. A pass that stops early
+/// leaves a valid index; the next maintenance resumes.
 const FTS_MERGE_BUDGET: Duration = Duration::from_secs(30);
 
 impl IndexDb {
@@ -38,8 +39,8 @@ impl IndexDb {
 
     /// Run database maintenance to keep the file compact.
     ///
-    /// Uses a startup-only strategy: full maintenance (FTS optimize, vacuum,
-    /// WAL checkpoint, ANALYZE) runs at most once every 4 hours, so it
+    /// Uses a startup-only strategy: full maintenance (FTS optimize, planner
+    /// stats, vacuum, WAL checkpoint) runs at most once every 4 hours, so it
     /// naturally fires on the first indexing pass after app startup but is a
     /// complete no-op during the frequent auto-refresh cycles (every ~5 s).
     ///
@@ -58,14 +59,8 @@ impl IndexDb {
             return;
         }
 
-        if self.run_full_maintenance() {
+        if self.run_full_maintenance(false) {
             self.write_maintenance_epoch(now);
-        }
-        // Re-analyze only tables without statistics or whose row count
-        // changed tenfold. A first index still gets full statistics (with
-        // `sqlite_stat4`); routine startups skip a multi-second `ANALYZE`.
-        if let Err(e) = self.conn.execute_batch("PRAGMA optimize=0x10002") {
-            tracing::warn!(error = %e, "PRAGMA optimize failed (non-fatal)");
         }
     }
 
@@ -74,19 +69,20 @@ impl IndexDb {
     /// Use after bulk operations like `rebuild_search_content` where
     /// large amounts of data were deleted and re-inserted.
     pub fn maintenance_force(&self) {
-        if self.run_full_maintenance() {
+        if self.run_full_maintenance(true) {
             let now = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .map(|d| d.as_secs() as i64)
                 .unwrap_or(0);
             self.write_maintenance_epoch(now);
         }
-        self.analyze();
     }
 
-    /// Core maintenance operations: FTS merge → vacuum → WAL checkpoint.
-    /// Returns `true` if at least the vacuum or checkpoint succeeded.
-    fn run_full_maintenance(&self) -> bool {
+    /// Core maintenance operations: FTS merge → planner stats → vacuum → WAL checkpoint.
+    /// Running planner stats before vacuum and WAL truncate ensures any freed
+    /// pages are reclaimed and the WAL ends truncated.
+    /// Returns `true` if at least the merge, vacuum, or checkpoint succeeded.
+    fn run_full_maintenance(&self, force_analyze: bool) -> bool {
         let start = std::time::Instant::now();
         let mut any_succeeded = false;
 
@@ -102,7 +98,18 @@ impl IndexDb {
             Err(e) => tracing::warn!(error = %e, "FTS merge failed (non-fatal)"),
         }
 
-        // 2. Reclaim freelist pages (requires incremental auto_vacuum)
+        // 2. Refresh planner statistics while the write pass is active so
+        // incremental_vacuum + wal_checkpoint(TRUNCATE) clean up afterward.
+        if force_analyze {
+            self.analyze();
+        } else if let Err(e) = self.conn.execute_batch("PRAGMA optimize=0x10002") {
+            tracing::warn!(error = %e, "PRAGMA optimize failed (non-fatal)");
+        }
+
+        // 3. Reclaim freelist pages (requires incremental auto_vacuum).
+        // SQLite's `PRAGMA incremental_vacuum(N)` yields one step per freed
+        // page; `execute_batch` stops after the first step (reclaiming only 1
+        // page), so drain the statement until `SQLITE_DONE`.
         let freelist: i64 = self
             .conn
             .query_row("PRAGMA freelist_count", [], |row| row.get(0))
@@ -110,10 +117,15 @@ impl IndexDb {
         let mut reclaimed: i64 = 0;
         if freelist > 0 {
             let cap = freelist.min(50_000);
-            if let Err(e) = self
-                .conn
-                .execute_batch(&format!("PRAGMA incremental_vacuum({cap})"))
-            {
+            let vacuum_res = (|| -> rusqlite::Result<()> {
+                let mut stmt = self
+                    .conn
+                    .prepare(&format!("PRAGMA incremental_vacuum({cap})"))?;
+                let mut rows = stmt.query([])?;
+                while rows.next()?.is_some() {}
+                Ok(())
+            })();
+            if let Err(e) = vacuum_res {
                 tracing::warn!(error = %e, "incremental_vacuum failed (non-fatal)");
             } else {
                 let after: i64 = self
@@ -125,7 +137,7 @@ impl IndexDb {
             }
         }
 
-        // 3. WAL checkpoint — truncate to reclaim WAL file space
+        // 4. WAL checkpoint — truncate to reclaim WAL file space
         if let Err(e) = self.conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE)") {
             tracing::warn!(error = %e, "WAL checkpoint failed (non-fatal)");
         } else {

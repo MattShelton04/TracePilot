@@ -83,38 +83,32 @@ where
         return Ok(());
     }
 
-    // Cache the prepared statement for full chunks.
-    // Re-preparing the same 100-row statement inside the loop is a major bottleneck
-    // when writing thousands of rows. Caching it here bypasses `sqlite3_prepare_v2`
-    // for everything except the final partial chunk.
+    // Cache the prepared statement for full chunks using rusqlite's LRU cache
+    // so repeated 100-row inserts across sessions within a batch bypass
+    // `sqlite3_prepare_v2`. Partial chunks remain uncached to avoid polluting
+    // the cache with varying placeholder counts.
     let mut full_stmt_cache = if items.len() >= BATCH_CHUNK_SIZE {
         let sql = build_placeholder_sql(sql_prefix, BATCH_CHUNK_SIZE, params_per_row);
-        Some(conn.prepare(&sql)?)
+        Some(conn.prepare_cached(&sql)?)
     } else {
         None
     };
 
+    let mut params: Vec<&'a dyn ToSql> =
+        Vec::with_capacity(items.len().min(BATCH_CHUNK_SIZE) * params_per_row);
     for chunk in items.chunks(BATCH_CHUNK_SIZE) {
+        params.clear();
+        for item in chunk {
+            to_params(item, &mut params);
+        }
         if chunk.len() == BATCH_CHUNK_SIZE
             && let Some(stmt) = full_stmt_cache.as_mut()
         {
-            let mut params: Vec<&'a dyn ToSql> = Vec::with_capacity(chunk.len() * params_per_row);
-            for item in chunk {
-                to_params(item, &mut params);
-            }
-
-            stmt.execute(rusqlite::params_from_iter(params))?;
+            stmt.execute(rusqlite::params_from_iter(params.iter().copied()))?;
         } else {
-            // Partial chunk logic remains dynamic to avoid polluting SQLite's statement cache
             let sql = build_placeholder_sql(sql_prefix, chunk.len(), params_per_row);
             let mut stmt = conn.prepare(&sql)?;
-
-            let mut params: Vec<&'a dyn ToSql> = Vec::with_capacity(chunk.len() * params_per_row);
-            for item in chunk {
-                to_params(item, &mut params);
-            }
-
-            stmt.execute(rusqlite::params_from_iter(params))?;
+            stmt.execute(rusqlite::params_from_iter(params.iter().copied()))?;
         }
     }
 

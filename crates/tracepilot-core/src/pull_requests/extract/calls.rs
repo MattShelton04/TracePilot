@@ -87,8 +87,8 @@ fn is_shell_read(tool: &str) -> bool {
 
 /// The MCP server and tool a call names: the recorded fields, else
 /// `mcp__<server>__<tool>` (Claude Code) or `github-mcp-server-<tool>`.
-fn mcp_kind(data: &Value, tool_name: &str) -> Option<McpKind> {
-    let (server, tool) = match (str_at(data, "mcpServerName"), str_at(data, "mcpToolName")) {
+fn mcp_kind(mcp_server: Option<&str>, mcp_tool: Option<&str>, tool_name: &str) -> Option<McpKind> {
+    let (server, tool) = match (mcp_server, mcp_tool) {
         (Some(server), Some(tool)) => (server, tool),
         _ => {
             if let Some(rest) = tool_name.strip_prefix("mcp__") {
@@ -120,15 +120,15 @@ fn mcp_kind(data: &Value, tool_name: &str) -> Option<McpKind> {
 
 /// The text pieces of a `tool.execution_complete`: content, detailed
 /// content when it differs, and the error message.
-fn result_texts(data: &Value) -> impl Iterator<Item = &str> {
-    let result = data.get("result");
+fn result_texts<'a>(
+    result: Option<&'a Value>,
+    error: Option<&'a Value>,
+) -> impl Iterator<Item = &'a str> {
     let content = result.and_then(|r| r.as_str().or_else(|| str_at(r, "content")));
     let detailed = result
         .and_then(|r| str_at(r, "detailedContent"))
         .filter(|d| Some(*d) != content);
-    let error = data
-        .get("error")
-        .and_then(|e| e.as_str().or_else(|| str_at(e, "message")));
+    let error = error.and_then(|e| e.as_str().or_else(|| str_at(e, "message")));
     [content, detailed, error].into_iter().flatten()
 }
 
@@ -139,6 +139,9 @@ fn trailer(text: &str) -> Option<i64> {
 
 /// Collect the calls worth evaluating, in the order they started.
 pub(super) fn collect(events: &[TypedEvent]) -> Vec<Call<'_>> {
+    use crate::parsing::events::TypedEventData;
+    static NULL: Value = Value::Null;
+
     let mut calls: Vec<Call<'_>> = Vec::new();
     let mut slots: HashMap<&str, Slot> = HashMap::new();
     let mut shells: HashMap<String, usize> = HashMap::new();
@@ -146,11 +149,27 @@ pub(super) fn collect(events: &[TypedEvent]) -> Vec<Call<'_>> {
         let data = &event.raw.data;
         match event.raw.event_type.as_str() {
             "tool.execution_start" => {
-                let (Some(id), Some(tool)) = (str_at(data, "toolCallId"), str_at(data, "toolName"))
-                else {
+                // Unrelated fields can fail typed parsing on older CLIs.
+                let (id, tool, args, server, mcp_tool) = match &event.typed_data {
+                    TypedEventData::ToolExecutionStart(d) => (
+                        d.tool_call_id.as_deref(),
+                        d.tool_name.as_deref(),
+                        d.arguments.as_ref(),
+                        d.mcp_server_name.as_deref(),
+                        d.mcp_tool_name.as_deref(),
+                    ),
+                    _ => (
+                        str_at(data, "toolCallId"),
+                        str_at(data, "toolName"),
+                        data.get("arguments"),
+                        str_at(data, "mcpServerName"),
+                        str_at(data, "mcpToolName"),
+                    ),
+                };
+                let (Some(id), Some(tool)) = (id, tool) else {
                     continue;
                 };
-                let args = data.get("arguments").unwrap_or(&Value::Null);
+                let args = args.unwrap_or(&NULL);
                 if is_shell_read(tool) {
                     if let Some(origin) = shell_id(args).and_then(|s| shells.get(&s).copied()) {
                         slots.insert(id, Slot::Read(origin));
@@ -171,7 +190,7 @@ pub(super) fn collect(events: &[TypedEvent]) -> Vec<Call<'_>> {
                         continue;
                     }
                     CallKind::Shell(command)
-                } else if let Some(kind) = mcp_kind(data, tool) {
+                } else if let Some(kind) = mcp_kind(server, mcp_tool, tool) {
                     CallKind::Mcp { kind, args }
                 } else {
                     continue;
@@ -197,20 +216,34 @@ pub(super) fn collect(events: &[TypedEvent]) -> Vec<Call<'_>> {
                 slots.insert(id, Slot::Call(slot));
             }
             "tool.execution_complete" => {
-                let Some(slot) = str_at(data, "toolCallId").and_then(|id| slots.get(id).copied())
-                else {
+                let (id, success, shell, result, error) = match &event.typed_data {
+                    TypedEventData::ToolExecutionComplete(d) => (
+                        d.tool_call_id.as_deref(),
+                        d.success,
+                        d.shell_execution.as_ref(),
+                        d.result.as_ref(),
+                        d.error.as_ref(),
+                    ),
+                    _ => (
+                        str_at(data, "toolCallId"),
+                        data.get("success").and_then(Value::as_bool),
+                        data.get("shellExecution"),
+                        data.get("result"),
+                        data.get("error"),
+                    ),
+                };
+                let Some(slot) = id.and_then(|id| slots.get(id).copied()) else {
                     continue;
                 };
                 match slot {
                     Slot::Call(slot) => {
                         let call = &mut calls[slot];
                         call.completed = true;
-                        call.failed = data.get("success").and_then(Value::as_bool) == Some(false);
-                        call.exit_code = data
-                            .get("shellExecution")
+                        call.failed = success == Some(false);
+                        call.exit_code = shell
                             .and_then(|s| s.get("exitCode"))
                             .and_then(Value::as_i64);
-                        for text in result_texts(data) {
+                        for text in result_texts(result, error) {
                             call.outputs.push(text);
                             if call.exit_code.is_none() {
                                 call.exit_code = trailer(text);
@@ -230,7 +263,7 @@ pub(super) fn collect(events: &[TypedEvent]) -> Vec<Call<'_>> {
                     }
                     Slot::Read(origin) => {
                         let call = &mut calls[origin];
-                        for text in result_texts(data) {
+                        for text in result_texts(result, error) {
                             call.outputs.push(text);
                             if let Some(code) = trailer(text) {
                                 call.exit_code = Some(code);
@@ -241,7 +274,11 @@ pub(super) fn collect(events: &[TypedEvent]) -> Vec<Call<'_>> {
             }
             "system.notification" => {
                 // Claude Code: a background shell finished.
-                let Some(kind) = data.get("kind") else {
+                let kind = match &event.typed_data {
+                    TypedEventData::SystemNotification(d) => d.kind.as_ref(),
+                    _ => data.get("kind"),
+                };
+                let Some(kind) = kind else {
                     continue;
                 };
                 if str_at(kind, "type") == Some("shell_completed")

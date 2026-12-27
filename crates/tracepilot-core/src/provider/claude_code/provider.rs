@@ -15,7 +15,8 @@ use super::liveness::{ProcessStart, StalePidFiles, liveness, liveness_many};
 use super::reader::{Line, read_jsonl};
 use super::summary::summarize;
 use super::{
-    ClaudeDiagnostics, ClaudeParse, file_history, parse_claude_session, plans, resume, todos,
+    ClaudeDiagnostics, ClaudeParse, file_history, parse_claude_session,
+    parse_claude_session_compact, plans, resume, todos,
 };
 use crate::error::{Result, TracePilotError};
 use crate::ids::SessionId;
@@ -82,7 +83,11 @@ impl ClaudeCodeProvider {
         check_cancelled(&is_cancelled)?;
         let main = &session.primary_path;
         let fingerprint = self.fingerprint(session)?;
-        let parsed = parse_claude_session(main, &is_cancelled)?;
+        let parsed = if strict {
+            parse_claude_session_compact(main, &is_cancelled)?
+        } else {
+            parse_claude_session(main, &is_cancelled)?
+        };
         let diagnostics = &parsed.diagnostics;
         let skipped =
             diagnostics.malformed_lines + diagnostics.oversized_lines + diagnostics.partial_tails;

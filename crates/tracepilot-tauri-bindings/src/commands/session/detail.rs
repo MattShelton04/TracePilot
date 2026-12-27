@@ -10,7 +10,7 @@ use crate::types::{EventCache, IncidentTotals, SessionDetailResponse, SessionInc
 use tracepilot_core::parsing::events::{TypedEvent, TypedEventData};
 use tracepilot_core::provider::ResolvedSession;
 
-use super::shared::load_cached_events_and_summary;
+use super::shared::load_cached_detail;
 
 #[tauri::command]
 #[tracing::instrument(skip_all, fields(%session_id))]
@@ -36,8 +36,8 @@ pub(super) fn session_detail(
     // Cached per source_version, so active sessions get fresh data when
     // any of their files changes. On a load error, degrade to a summary
     // without event data (the original load_session_summary behaviour).
-    let (summary, incident_totals) = match load_cached_events_and_summary(event_cache, session) {
-        Ok((events, summary)) => (summary, count_incidents(&events)),
+    let (summary, incident_totals) = match load_cached_detail(event_cache, session) {
+        Ok((summary, incident_totals)) => (summary, incident_totals),
         Err(e) => {
             tracing::warn!(
                 path = %session.locator.primary_path.display(),
@@ -108,7 +108,7 @@ pub async fn get_session_incidents(
     let index_path = cfg.index_db_path();
 
     blocking_cmd!({
-        let db = tracepilot_indexer::index_db::IndexDb::open_readonly(&index_path)?;
+        let db = crate::helpers::open_pooled_readonly(&index_path)?;
         let incidents = db.get_session_incidents(&sid)?;
         Ok::<_, BindingsError>(
             incidents

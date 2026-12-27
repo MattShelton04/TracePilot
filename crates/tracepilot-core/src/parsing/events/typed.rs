@@ -2,29 +2,9 @@
 
 use super::raw::visit_events_jsonl;
 use crate::error::Result;
-use crate::models::event_types::{
-    AbortData, AssistantMessageData, AssistantReasoningData, CompactionCompleteData,
-    CompactionStartData, ExternalToolRequestedData, HookEndData, HookStartData, ModelChangeData,
-    PermissionCompletedData, PermissionRequestedData, PlanChangedData, SessionContext,
-    SessionErrorData, SessionEventType, SessionHandoffData, SessionImportLegacyData,
-    SessionInfoData, SessionLimitsChangedData, SessionModeChangedData,
-    SessionRemoteSteerableChangedData, SessionResumeData, SessionStartData,
-    SessionTaskCompleteData, SessionTruncationData, SessionWarningData, ShutdownData,
-    SkillInvokedData, SubagentCompletedData, SubagentDeselectedData, SubagentFailedData,
-    SubagentSelectedData, SubagentStartedData, SystemMessageData, SystemNotificationData,
-    ToolExecCompleteData, ToolExecStartData, ToolUserRequestedData, TurnEndData, TurnStartData,
-    UsageCheckpointData, UserMessageData, WorkspaceFileChangedData,
-};
-use crate::models::event_types::{
-    AssistantFusionPhaseCompletedData, AssistantFusionPhaseFailedData, SessionAutoModeResolvedData,
-    SessionAutopilotObjectiveChangedData, SessionBinaryAssetData, SessionCanvasRecordedData,
-    SessionCanvasRemovedData, SessionCompletionReceiptData, SessionContextClearedData,
-    SessionFusionCommitStartedData, SessionFusionCompletedData, SessionFusionHandoffData,
-    SessionFusionResolvedData, SessionFusionRouteFailedData, SessionModeNoticeDeliveredData,
-    SessionPermissionsChangedData, SessionScheduleCancelledData, SessionScheduleCreatedData,
-    SessionScheduleRearmedData, SubagentConfiguredData, ToolSearchActivatedData,
-};
+use crate::models::event_types::SessionEventType;
 use crate::parsing::diagnostics::{EventParseWarning, ParseDiagnostics};
+use serde::de::{self, DeserializeSeed};
 use serde_json::Value;
 use std::path::Path;
 
@@ -42,369 +22,221 @@ pub(crate) fn typed_data_from_raw(
     event_type: &SessionEventType,
     data: &Value,
 ) -> (TypedEventData, Option<EventParseWarning>) {
-    /// Helper: attempt deserialization, return warning on failure.
-    ///
-    /// Uses `&Value` as a `Deserializer` directly — no clone on the success path.
-    /// The clone is deferred to the error fallback, which is rare in practice.
-    macro_rules! try_deser {
-        ($variant:ident, $data_type:ty, $data:expr, $event_type:expr) => {{
-            match <$data_type as serde::de::Deserialize>::deserialize($data) {
-                Ok(typed) => (TypedEventData::$variant(typed), None),
-                Err(e) => (
-                    TypedEventData::Other($data.clone()),
-                    Some(EventParseWarning::DeserializationFailed {
-                        event_type: $event_type.to_string(),
-                        error: e.to_string(),
-                    }),
-                ),
-            }
-        }};
-    }
-
-    match event_type {
-        SessionEventType::SessionStart => {
-            try_deser!(SessionStart, SessionStartData, data, event_type)
-        }
-        SessionEventType::SessionShutdown => {
-            try_deser!(SessionShutdown, ShutdownData, data, event_type)
-        }
-        SessionEventType::UserMessage => try_deser!(UserMessage, UserMessageData, data, event_type),
-        SessionEventType::AssistantMessage => {
-            try_deser!(AssistantMessage, AssistantMessageData, data, event_type)
-        }
-        SessionEventType::AssistantTurnStart => {
-            try_deser!(TurnStart, TurnStartData, data, event_type)
-        }
-        SessionEventType::AssistantTurnEnd => try_deser!(TurnEnd, TurnEndData, data, event_type),
-        SessionEventType::ToolExecutionStart => {
-            try_deser!(ToolExecutionStart, ToolExecStartData, data, event_type)
-        }
-        SessionEventType::ToolExecutionComplete => {
-            try_deser!(
-                ToolExecutionComplete,
-                ToolExecCompleteData,
-                data,
-                event_type
-            )
-        }
-        SessionEventType::SubagentStarted => {
-            try_deser!(SubagentStarted, SubagentStartedData, data, event_type)
-        }
-        SessionEventType::SubagentCompleted => {
-            try_deser!(SubagentCompleted, SubagentCompletedData, data, event_type)
-        }
-        SessionEventType::SubagentFailed => {
-            try_deser!(SubagentFailed, SubagentFailedData, data, event_type)
-        }
-        SessionEventType::SessionCompactionComplete => {
-            try_deser!(CompactionComplete, CompactionCompleteData, data, event_type)
-        }
-        SessionEventType::SessionCompactionStart => {
-            try_deser!(CompactionStart, CompactionStartData, data, event_type)
-        }
-        SessionEventType::SessionModelChange => {
-            try_deser!(ModelChange, ModelChangeData, data, event_type)
-        }
-        SessionEventType::SessionError => {
-            try_deser!(SessionError, SessionErrorData, data, event_type)
-        }
-        SessionEventType::SessionResume => {
-            try_deser!(SessionResume, SessionResumeData, data, event_type)
-        }
-        SessionEventType::SessionUsageCheckpoint => {
-            try_deser!(
-                SessionUsageCheckpoint,
-                UsageCheckpointData,
-                data,
-                event_type
-            )
-        }
-        SessionEventType::SessionLimitsChanged => {
-            try_deser!(
-                SessionLimitsChanged,
-                SessionLimitsChangedData,
-                data,
-                event_type
-            )
-        }
-        SessionEventType::SystemNotification => {
-            try_deser!(SystemNotification, SystemNotificationData, data, event_type)
-        }
-        SessionEventType::SkillInvoked => {
-            try_deser!(SkillInvoked, SkillInvokedData, data, event_type)
-        }
-        SessionEventType::PermissionRequested => {
-            try_deser!(
-                PermissionRequested,
-                PermissionRequestedData,
-                data,
-                event_type
-            )
-        }
-        SessionEventType::PermissionCompleted => {
-            try_deser!(
-                PermissionCompleted,
-                PermissionCompletedData,
-                data,
-                event_type
-            )
-        }
-        SessionEventType::ExternalToolRequested => {
-            try_deser!(
-                ExternalToolRequested,
-                ExternalToolRequestedData,
-                data,
-                event_type
-            )
-        }
-        SessionEventType::Abort => try_deser!(Abort, AbortData, data, event_type),
-        SessionEventType::SessionPlanChanged => {
-            try_deser!(PlanChanged, PlanChangedData, data, event_type)
-        }
-        SessionEventType::SessionInfo => try_deser!(SessionInfo, SessionInfoData, data, event_type),
-        SessionEventType::SessionContextChanged => {
-            try_deser!(ContextChanged, SessionContext, data, event_type)
-        }
-        SessionEventType::SessionWorkspaceFileChanged => {
-            try_deser!(
-                WorkspaceFileChanged,
-                WorkspaceFileChangedData,
-                data,
-                event_type
-            )
-        }
-        SessionEventType::ToolUserRequested => {
-            try_deser!(ToolUserRequested, ToolUserRequestedData, data, event_type)
-        }
-        // New event types
-        SessionEventType::SessionTruncation => {
-            try_deser!(SessionTruncation, SessionTruncationData, data, event_type)
-        }
-        SessionEventType::AssistantReasoning => {
-            try_deser!(AssistantReasoning, AssistantReasoningData, data, event_type)
-        }
-        SessionEventType::SystemMessage => {
-            try_deser!(SystemMessage, SystemMessageData, data, event_type)
-        }
-        SessionEventType::SessionWarning => {
-            try_deser!(SessionWarning, SessionWarningData, data, event_type)
-        }
-        SessionEventType::SessionModeChanged => {
-            try_deser!(SessionModeChanged, SessionModeChangedData, data, event_type)
-        }
-        SessionEventType::SessionTaskComplete => {
-            try_deser!(
-                SessionTaskComplete,
-                SessionTaskCompleteData,
-                data,
-                event_type
-            )
-        }
-        SessionEventType::SubagentSelected => {
-            try_deser!(SubagentSelected, SubagentSelectedData, data, event_type)
-        }
-        SessionEventType::SubagentDeselected => {
-            try_deser!(SubagentDeselected, SubagentDeselectedData, data, event_type)
-        }
-        SessionEventType::HookStart => try_deser!(HookStart, HookStartData, data, event_type),
-        SessionEventType::HookEnd => try_deser!(HookEnd, HookEndData, data, event_type),
-        SessionEventType::SessionHandoff => {
-            try_deser!(SessionHandoff, SessionHandoffData, data, event_type)
-        }
-        SessionEventType::SessionImportLegacy => {
-            try_deser!(
-                SessionImportLegacy,
-                SessionImportLegacyData,
-                data,
-                event_type
-            )
-        }
-        SessionEventType::SessionRemoteSteerableChanged => {
-            try_deser!(
-                SessionRemoteSteerableChanged,
-                SessionRemoteSteerableChangedData,
-                data,
-                event_type
-            )
-        }
-        SessionEventType::SessionScheduleCreated => {
-            try_deser!(
-                SessionScheduleCreated,
-                SessionScheduleCreatedData,
-                data,
-                event_type
-            )
-        }
-        SessionEventType::SessionScheduleCancelled => {
-            try_deser!(
-                SessionScheduleCancelled,
-                SessionScheduleCancelledData,
-                data,
-                event_type
-            )
-        }
-        SessionEventType::SessionScheduleRearmed => {
-            try_deser!(
-                SessionScheduleRearmed,
-                SessionScheduleRearmedData,
-                data,
-                event_type
-            )
-        }
-        SessionEventType::SessionAutopilotObjectiveChanged => {
-            try_deser!(
-                SessionAutopilotObjectiveChanged,
-                SessionAutopilotObjectiveChangedData,
-                data,
-                event_type
-            )
-        }
-        SessionEventType::SessionModeNoticeDelivered => {
-            try_deser!(
-                SessionModeNoticeDelivered,
-                SessionModeNoticeDeliveredData,
-                data,
-                event_type
-            )
-        }
-        SessionEventType::SessionPermissionsChanged => {
-            try_deser!(
-                SessionPermissionsChanged,
-                SessionPermissionsChangedData,
-                data,
-                event_type
-            )
-        }
-        SessionEventType::SessionContextCleared => {
-            try_deser!(
-                SessionContextCleared,
-                SessionContextClearedData,
-                data,
-                event_type
-            )
-        }
-        SessionEventType::SessionCompletionReceipt => {
-            try_deser!(
-                SessionCompletionReceipt,
-                SessionCompletionReceiptData,
-                data,
-                event_type
-            )
-        }
-        SessionEventType::SessionFusionRouteFailed => {
-            try_deser!(
-                SessionFusionRouteFailed,
-                SessionFusionRouteFailedData,
-                data,
-                event_type
-            )
-        }
-        SessionEventType::SessionFusionResolved => {
-            try_deser!(
-                SessionFusionResolved,
-                SessionFusionResolvedData,
-                data,
-                event_type
-            )
-        }
-        SessionEventType::SessionFusionHandoff => {
-            try_deser!(
-                SessionFusionHandoff,
-                SessionFusionHandoffData,
-                data,
-                event_type
-            )
-        }
-        SessionEventType::SessionFusionCommitStarted => {
-            try_deser!(
-                SessionFusionCommitStarted,
-                SessionFusionCommitStartedData,
-                data,
-                event_type
-            )
-        }
-        SessionEventType::SessionFusionCompleted => {
-            try_deser!(
-                SessionFusionCompleted,
-                SessionFusionCompletedData,
-                data,
-                event_type
-            )
-        }
-        SessionEventType::AssistantFusionPhaseCompleted => {
-            try_deser!(
-                AssistantFusionPhaseCompleted,
-                AssistantFusionPhaseCompletedData,
-                data,
-                event_type
-            )
-        }
-        SessionEventType::AssistantFusionPhaseFailed => {
-            try_deser!(
-                AssistantFusionPhaseFailed,
-                AssistantFusionPhaseFailedData,
-                data,
-                event_type
-            )
-        }
-        SessionEventType::ToolSearchActivated => {
-            try_deser!(
-                ToolSearchActivated,
-                ToolSearchActivatedData,
-                data,
-                event_type
-            )
-        }
-        SessionEventType::SubagentConfigured => {
-            try_deser!(SubagentConfigured, SubagentConfiguredData, data, event_type)
-        }
-        SessionEventType::SessionBinaryAsset => {
-            try_deser!(SessionBinaryAsset, SessionBinaryAssetData, data, event_type)
-        }
-        SessionEventType::SessionAutoModeResolved => {
-            try_deser!(
-                SessionAutoModeResolved,
-                SessionAutoModeResolvedData,
-                data,
-                event_type
-            )
-        }
-        SessionEventType::SessionCanvasRecorded => {
-            try_deser!(
-                SessionCanvasRecorded,
-                SessionCanvasRecordedData,
-                data,
-                event_type
-            )
-        }
-        SessionEventType::SessionCanvasRemoved => {
-            try_deser!(
-                SessionCanvasRemoved,
-                SessionCanvasRemovedData,
-                data,
-                event_type
-            )
-        }
-        other @ (SessionEventType::SessionModelDeselected
-        | SessionEventType::SessionFusionChangeCheckpoint
-        | SessionEventType::SessionPermissionRecovery
-        | SessionEventType::SkillInvokedRef
-        | SessionEventType::SkillContextDelivered
-        | SessionEventType::SkillContextDeliveredRef
-        | SessionEventType::PermissionCarriedForward
-        | SessionEventType::PermissionMessageAuthorization
-        | SessionEventType::PermissionMessageAuthorizationRead
-        | SessionEventType::PermissionMessageAuthorizationDegraded
-        | SessionEventType::PermissionAssentDetected
-        | SessionEventType::PermissionContextualAuthorization
-        | SessionEventType::ModelCall) => super::typed_extended::typed_extended(other, data)
-            .unwrap_or_else(|| (TypedEventData::Other(data.clone()), None)),
-        SessionEventType::Unknown(name) => (
+    if let SessionEventType::Unknown(name) = event_type {
+        return (
             TypedEventData::Other(data.clone()),
             Some(EventParseWarning::UnknownEventType {
                 event_type: name.clone(),
             }),
+        );
+    }
+    match TypedDataSeed(event_type).deserialize(data) {
+        Ok(typed) => (typed, None),
+        Err(e) => (
+            TypedEventData::Other(data.clone()),
+            Some(EventParseWarning::DeserializationFailed {
+                event_type: event_type.to_string(),
+                error: e.to_string(),
+            }),
         ),
+    }
+}
+
+/// One exhaustive dispatch table for both raw Values and streaming JSON.
+/// Each variant constructor determines its payload type.
+pub(super) struct TypedDataSeed<'a>(pub(super) &'a SessionEventType);
+
+impl<'de> DeserializeSeed<'de> for TypedDataSeed<'_> {
+    type Value = TypedEventData;
+
+    fn deserialize<D: de::Deserializer<'de>>(
+        self,
+        deserializer: D,
+    ) -> std::result::Result<Self::Value, D::Error> {
+        use SessionEventType as E;
+        match self.0 {
+            E::SessionStart => {
+                serde::Deserialize::deserialize(deserializer).map(TypedEventData::SessionStart)
+            }
+            E::SessionShutdown => {
+                serde::Deserialize::deserialize(deserializer).map(TypedEventData::SessionShutdown)
+            }
+            E::UserMessage => {
+                serde::Deserialize::deserialize(deserializer).map(TypedEventData::UserMessage)
+            }
+            E::AssistantMessage => {
+                serde::Deserialize::deserialize(deserializer).map(TypedEventData::AssistantMessage)
+            }
+            E::AssistantTurnStart => {
+                serde::Deserialize::deserialize(deserializer).map(TypedEventData::TurnStart)
+            }
+            E::AssistantTurnEnd => {
+                serde::Deserialize::deserialize(deserializer).map(TypedEventData::TurnEnd)
+            }
+            E::ToolExecutionStart => serde::Deserialize::deserialize(deserializer)
+                .map(TypedEventData::ToolExecutionStart),
+            E::ToolExecutionComplete => serde::Deserialize::deserialize(deserializer)
+                .map(TypedEventData::ToolExecutionComplete),
+            E::SubagentStarted => {
+                serde::Deserialize::deserialize(deserializer).map(TypedEventData::SubagentStarted)
+            }
+            E::SubagentCompleted => {
+                serde::Deserialize::deserialize(deserializer).map(TypedEventData::SubagentCompleted)
+            }
+            E::SubagentFailed => {
+                serde::Deserialize::deserialize(deserializer).map(TypedEventData::SubagentFailed)
+            }
+            E::SessionCompactionComplete => serde::Deserialize::deserialize(deserializer)
+                .map(TypedEventData::CompactionComplete),
+            E::SessionCompactionStart => {
+                serde::Deserialize::deserialize(deserializer).map(TypedEventData::CompactionStart)
+            }
+            E::SessionModelChange => {
+                serde::Deserialize::deserialize(deserializer).map(TypedEventData::ModelChange)
+            }
+            E::SessionError => {
+                serde::Deserialize::deserialize(deserializer).map(TypedEventData::SessionError)
+            }
+            E::SessionResume => {
+                serde::Deserialize::deserialize(deserializer).map(TypedEventData::SessionResume)
+            }
+            E::SessionUsageCheckpoint => serde::Deserialize::deserialize(deserializer)
+                .map(TypedEventData::SessionUsageCheckpoint),
+            E::SessionLimitsChanged => serde::Deserialize::deserialize(deserializer)
+                .map(TypedEventData::SessionLimitsChanged),
+            E::SystemNotification => serde::Deserialize::deserialize(deserializer)
+                .map(TypedEventData::SystemNotification),
+            E::SkillInvoked => {
+                serde::Deserialize::deserialize(deserializer).map(TypedEventData::SkillInvoked)
+            }
+            E::PermissionRequested => serde::Deserialize::deserialize(deserializer)
+                .map(TypedEventData::PermissionRequested),
+            E::PermissionCompleted => serde::Deserialize::deserialize(deserializer)
+                .map(TypedEventData::PermissionCompleted),
+            E::ExternalToolRequested => serde::Deserialize::deserialize(deserializer)
+                .map(TypedEventData::ExternalToolRequested),
+            E::Abort => serde::Deserialize::deserialize(deserializer).map(TypedEventData::Abort),
+            E::SessionPlanChanged => {
+                serde::Deserialize::deserialize(deserializer).map(TypedEventData::PlanChanged)
+            }
+            E::SessionInfo => {
+                serde::Deserialize::deserialize(deserializer).map(TypedEventData::SessionInfo)
+            }
+            E::SessionContextChanged => {
+                serde::Deserialize::deserialize(deserializer).map(TypedEventData::ContextChanged)
+            }
+            E::SessionWorkspaceFileChanged => serde::Deserialize::deserialize(deserializer)
+                .map(TypedEventData::WorkspaceFileChanged),
+            E::ToolUserRequested => {
+                serde::Deserialize::deserialize(deserializer).map(TypedEventData::ToolUserRequested)
+            }
+            E::SessionTruncation => {
+                serde::Deserialize::deserialize(deserializer).map(TypedEventData::SessionTruncation)
+            }
+            E::AssistantReasoning => serde::Deserialize::deserialize(deserializer)
+                .map(TypedEventData::AssistantReasoning),
+            E::SystemMessage => {
+                serde::Deserialize::deserialize(deserializer).map(TypedEventData::SystemMessage)
+            }
+            E::SessionWarning => {
+                serde::Deserialize::deserialize(deserializer).map(TypedEventData::SessionWarning)
+            }
+            E::SessionModeChanged => serde::Deserialize::deserialize(deserializer)
+                .map(TypedEventData::SessionModeChanged),
+            E::SessionTaskComplete => serde::Deserialize::deserialize(deserializer)
+                .map(TypedEventData::SessionTaskComplete),
+            E::SubagentSelected => {
+                serde::Deserialize::deserialize(deserializer).map(TypedEventData::SubagentSelected)
+            }
+            E::SubagentDeselected => serde::Deserialize::deserialize(deserializer)
+                .map(TypedEventData::SubagentDeselected),
+            E::HookStart => {
+                serde::Deserialize::deserialize(deserializer).map(TypedEventData::HookStart)
+            }
+            E::HookEnd => {
+                serde::Deserialize::deserialize(deserializer).map(TypedEventData::HookEnd)
+            }
+            E::SessionHandoff => {
+                serde::Deserialize::deserialize(deserializer).map(TypedEventData::SessionHandoff)
+            }
+            E::SessionImportLegacy => serde::Deserialize::deserialize(deserializer)
+                .map(TypedEventData::SessionImportLegacy),
+            E::SessionRemoteSteerableChanged => serde::Deserialize::deserialize(deserializer)
+                .map(TypedEventData::SessionRemoteSteerableChanged),
+            E::SessionScheduleCreated => serde::Deserialize::deserialize(deserializer)
+                .map(TypedEventData::SessionScheduleCreated),
+            E::SessionScheduleCancelled => serde::Deserialize::deserialize(deserializer)
+                .map(TypedEventData::SessionScheduleCancelled),
+            E::SessionScheduleRearmed => serde::Deserialize::deserialize(deserializer)
+                .map(TypedEventData::SessionScheduleRearmed),
+            E::SessionAutopilotObjectiveChanged => serde::Deserialize::deserialize(deserializer)
+                .map(TypedEventData::SessionAutopilotObjectiveChanged),
+            E::SessionModeNoticeDelivered => serde::Deserialize::deserialize(deserializer)
+                .map(TypedEventData::SessionModeNoticeDelivered),
+            E::SessionPermissionsChanged => serde::Deserialize::deserialize(deserializer)
+                .map(TypedEventData::SessionPermissionsChanged),
+            E::SessionContextCleared => serde::Deserialize::deserialize(deserializer)
+                .map(TypedEventData::SessionContextCleared),
+            E::SessionCompletionReceipt => serde::Deserialize::deserialize(deserializer)
+                .map(TypedEventData::SessionCompletionReceipt),
+            E::SessionFusionRouteFailed => serde::Deserialize::deserialize(deserializer)
+                .map(TypedEventData::SessionFusionRouteFailed),
+            E::SessionFusionResolved => serde::Deserialize::deserialize(deserializer)
+                .map(TypedEventData::SessionFusionResolved),
+            E::SessionFusionHandoff => serde::Deserialize::deserialize(deserializer)
+                .map(TypedEventData::SessionFusionHandoff),
+            E::SessionFusionCommitStarted => serde::Deserialize::deserialize(deserializer)
+                .map(TypedEventData::SessionFusionCommitStarted),
+            E::SessionFusionCompleted => serde::Deserialize::deserialize(deserializer)
+                .map(TypedEventData::SessionFusionCompleted),
+            E::AssistantFusionPhaseCompleted => serde::Deserialize::deserialize(deserializer)
+                .map(TypedEventData::AssistantFusionPhaseCompleted),
+            E::AssistantFusionPhaseFailed => serde::Deserialize::deserialize(deserializer)
+                .map(TypedEventData::AssistantFusionPhaseFailed),
+            E::ToolSearchActivated => serde::Deserialize::deserialize(deserializer)
+                .map(TypedEventData::ToolSearchActivated),
+            E::SubagentConfigured => serde::Deserialize::deserialize(deserializer)
+                .map(TypedEventData::SubagentConfigured),
+            E::SessionBinaryAsset => serde::Deserialize::deserialize(deserializer)
+                .map(TypedEventData::SessionBinaryAsset),
+            E::SessionAutoModeResolved => serde::Deserialize::deserialize(deserializer)
+                .map(TypedEventData::SessionAutoModeResolved),
+            E::SessionCanvasRecorded => serde::Deserialize::deserialize(deserializer)
+                .map(TypedEventData::SessionCanvasRecorded),
+            E::SessionCanvasRemoved => serde::Deserialize::deserialize(deserializer)
+                .map(TypedEventData::SessionCanvasRemoved),
+            E::SessionModelDeselected => serde::Deserialize::deserialize(deserializer)
+                .map(TypedEventData::SessionModelDeselected),
+            E::SessionFusionChangeCheckpoint => serde::Deserialize::deserialize(deserializer)
+                .map(TypedEventData::SessionFusionChangeCheckpoint),
+            E::SessionPermissionRecovery => serde::Deserialize::deserialize(deserializer)
+                .map(TypedEventData::SessionPermissionRecovery),
+            E::SkillInvokedRef => {
+                serde::Deserialize::deserialize(deserializer).map(TypedEventData::SkillInvokedRef)
+            }
+            E::SkillContextDelivered => serde::Deserialize::deserialize(deserializer)
+                .map(TypedEventData::SkillContextDelivered),
+            E::SkillContextDeliveredRef => serde::Deserialize::deserialize(deserializer)
+                .map(TypedEventData::SkillContextDeliveredRef),
+            E::PermissionCarriedForward => serde::Deserialize::deserialize(deserializer)
+                .map(TypedEventData::PermissionCarriedForward),
+            E::PermissionMessageAuthorization => serde::Deserialize::deserialize(deserializer)
+                .map(TypedEventData::PermissionMessageAuthorization),
+            E::PermissionMessageAuthorizationRead => serde::Deserialize::deserialize(deserializer)
+                .map(TypedEventData::PermissionMessageAuthorizationRead),
+            E::PermissionMessageAuthorizationDegraded => {
+                serde::Deserialize::deserialize(deserializer)
+                    .map(TypedEventData::PermissionMessageAuthorizationDegraded)
+            }
+            E::PermissionAssentDetected => serde::Deserialize::deserialize(deserializer)
+                .map(TypedEventData::PermissionAssentDetected),
+            E::PermissionContextualAuthorization => serde::Deserialize::deserialize(deserializer)
+                .map(TypedEventData::PermissionContextualAuthorization),
+            E::ModelCall => {
+                serde::Deserialize::deserialize(deserializer).map(TypedEventData::ModelCall)
+            }
+            E::Unknown(_) => Err(de::Error::custom("unknown event type")),
+        }
     }
 }
 

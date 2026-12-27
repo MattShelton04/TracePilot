@@ -4,7 +4,7 @@
 
 use serde::Serialize;
 use tracepilot_core::provider::SessionSource;
-use tracepilot_indexer::index_db::{FormatDiagnostics, FormatNameCount, IndexDb};
+use tracepilot_indexer::index_db::{FormatDiagnostics, FormatNameCount};
 
 use crate::blocking_cmd;
 use crate::config::SharedConfig;
@@ -71,7 +71,7 @@ pub async fn get_source_format_diagnostics(
         if !index_path.exists() {
             return Ok(SourceFormatDiagnostics::default());
         }
-        let db = IndexDb::open_readonly(&index_path)?;
+        let db = crate::helpers::open_pooled_readonly(&index_path)?;
         Ok::<_, BindingsError>(db.format_diagnostics(source)?.into())
     })
 }

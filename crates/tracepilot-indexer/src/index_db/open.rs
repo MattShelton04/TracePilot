@@ -9,6 +9,8 @@ use std::path::Path;
 
 /// Page cache (negative = KiB) and in-memory temp storage for the writer.
 const WRITER_PRAGMAS: &str = "PRAGMA cache_size=-65536; PRAGMA temp_store=MEMORY;";
+/// Read-only tuning: 32 MiB page cache, in-memory temp B-trees, 256 MiB mmap.
+const READONLY_PRAGMAS: &str = "PRAGMA busy_timeout=5000; PRAGMA cache_size=-32768; PRAGMA temp_store=MEMORY; PRAGMA mmap_size=268435456;";
 
 impl IndexDb {
     /// Open or create the index database, running migrations as needed.
@@ -17,6 +19,11 @@ impl IndexDb {
 
         let mut conn =
             Connection::open(path).map_err(|e| IndexerError::database_open(path.display(), e))?;
+
+        // Enable incremental auto_vacuum before creating the WAL/first page
+        // for new databases; existing databases with auto_vacuum=NONE convert
+        // via a one-time VACUUM.
+        Self::ensure_incremental_auto_vacuum(&conn, path)?;
 
         // Performance and correctness pragmas (shared with orchestrator).
         tracepilot_core::utils::sqlite::configure_connection(&conn)
@@ -29,12 +36,6 @@ impl IndexDb {
         // (indexing gates), so a larger cache is a bounded cost.
         conn.execute_batch(WRITER_PRAGMAS)
             .map_err(|e| IndexerError::database_config("Failed to set writer pragmas", e))?;
-
-        // Enable incremental auto_vacuum so freed pages can be reclaimed on
-        // demand via `PRAGMA incremental_vacuum(N)` without a full VACUUM.
-        // For existing databases with auto_vacuum=NONE, a one-time VACUUM is
-        // required to convert the file format.
-        Self::ensure_incremental_auto_vacuum(&conn, path)?;
 
         run_migrations(&mut conn, Some(path))?;
 
@@ -49,7 +50,7 @@ impl IndexDb {
     ///
     /// Delegates to [`tracepilot_core::utils::sqlite::open_readonly`] for the
     /// read-only flag setup (`SQLITE_OPEN_READ_ONLY | SQLITE_OPEN_NO_MUTEX`),
-    /// then applies the indexer-specific `busy_timeout` PRAGMA on top. The
+    /// then applies the indexer-specific read-only PRAGMAs on top. The
     /// `TracePilotError` surfaced by the core helper flows into
     /// [`IndexerError::SessionParse`] via `From`.
     ///
@@ -58,7 +59,7 @@ impl IndexDb {
     pub fn open_readonly(path: &Path) -> Result<Self> {
         let conn = tracepilot_core::utils::sqlite::open_readonly(path)?;
 
-        conn.execute_batch("PRAGMA busy_timeout=5000;")
+        conn.execute_batch(READONLY_PRAGMAS)
             .map_err(|e| IndexerError::database_config("Failed to set readonly pragmas", e))?;
 
         Ok(Self { conn })
@@ -126,11 +127,18 @@ impl IndexDb {
         }
     }
 
-    /// Ensure the database uses incremental auto_vacuum.
-    ///
-    /// For new databases the pragma is a no-op. For existing databases that
-    /// still have `auto_vacuum=NONE`, a one-time VACUUM converts the format.
+    /// Ensure new databases start with incremental auto_vacuum, and existing
+    /// databases with `auto_vacuum=NONE` convert via a one-time VACUUM.
     fn ensure_incremental_auto_vacuum(conn: &Connection, path: &Path) -> Result<()> {
+        let pages: i64 = conn
+            .query_row("PRAGMA page_count", [], |row| row.get(0))
+            .unwrap_or(0);
+        if pages == 0 {
+            conn.execute_batch("PRAGMA auto_vacuum = INCREMENTAL;")
+                .map_err(|e| IndexerError::database_config("Failed to set auto_vacuum", e))?;
+            return Ok(());
+        }
+
         let current: i64 = conn
             .query_row("PRAGMA auto_vacuum", [], |row| row.get(0))
             .unwrap_or(0);
@@ -143,17 +151,12 @@ impl IndexDb {
 
         // Existing non-empty DB needs VACUUM to persist the mode change.
         // Failure is non-fatal — retries on next open.
-        let pages: i64 = conn
-            .query_row("PRAGMA page_count", [], |row| row.get(0))
-            .unwrap_or(0);
-        if pages > 0 {
-            tracing::info!(
-                "Converting to incremental auto_vacuum (one-time VACUUM): {}",
-                path.display()
-            );
-            if let Err(e) = conn.execute_batch("VACUUM") {
-                tracing::warn!(error = %e, "One-time VACUUM failed (will retry on next open)");
-            }
+        tracing::info!(
+            "Converting to incremental auto_vacuum (one-time VACUUM): {}",
+            path.display()
+        );
+        if let Err(e) = conn.execute_batch("VACUUM") {
+            tracing::warn!(error = %e, "One-time VACUUM failed (will retry on next open)");
         }
         Ok(())
     }

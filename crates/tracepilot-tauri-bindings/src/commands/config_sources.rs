@@ -99,7 +99,11 @@ pub(super) fn after_source_change(
 /// A running search pass announces that itself, after one more incremental
 /// round, so its progress state is never cut short.
 fn announce_purge(gates: &IndexingSemaphores, app: &tauri::AppHandle) {
-    emit_best_effort(app, crate::events::INDEXING_FINISHED, ());
+    emit_best_effort(
+        app,
+        crate::events::INDEXING_FINISHED,
+        crate::types::IndexingFinishedPayload { changed: true },
+    );
     match gates.try_acquire_search() {
         Ok(_idle) => emit_best_effort(
             app,

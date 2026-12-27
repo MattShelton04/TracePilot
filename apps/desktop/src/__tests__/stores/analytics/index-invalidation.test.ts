@@ -2,18 +2,18 @@
 import { describe, expect, it, vi } from "vitest";
 import { FIXTURE_ANALYTICS, mocks } from "./setup";
 
-const listeners = vi.hoisted(() => new Map<string, () => void>());
+const listeners = vi.hoisted(() => new Map<string, (event?: unknown) => void>());
 vi.mock("@/utils/tauriEvents", () => ({
-  safeListen: vi.fn(async (event: string, handler: () => void) => {
+  safeListen: vi.fn(async (event: string, handler: (event?: unknown) => void) => {
     listeners.set(event, handler);
     return () => listeners.delete(event);
   }),
 }));
 
 import { IPC_EVENTS } from "@tracepilot/client";
+import { createDeferred } from "@tracepilot/test-utils";
 import { safeListen } from "@/utils/tauriEvents";
 import { useAnalyticsStore } from "../../../stores/analytics";
-import { createDeferred } from "@tracepilot/test-utils";
 
 describe("analytics cache invalidation on reindex", () => {
   it("refetches after indexing instead of joining a pre-index request", async () => {
@@ -41,6 +41,26 @@ describe("analytics cache invalidation on reindex", () => {
     listeners.get(IPC_EVENTS.INDEXING_FINISHED)?.();
     expect(store.dataRevision).toBe(1);
 
+    await store.fetchAnalytics();
+    expect(mocks.getAnalytics).toHaveBeenCalledTimes(2);
+  });
+
+  it("keeps cached results when indexing finishes with changed: false", async () => {
+    mocks.getAnalytics.mockResolvedValue(FIXTURE_ANALYTICS);
+    const store = useAnalyticsStore();
+    await store.watchIndexUpdates();
+
+    await store.fetchAnalytics();
+    expect(mocks.getAnalytics).toHaveBeenCalledTimes(1);
+
+    listeners.get(IPC_EVENTS.INDEXING_FINISHED)?.({ payload: { changed: false } });
+    expect(store.dataRevision).toBe(0);
+
+    await store.fetchAnalytics();
+    expect(mocks.getAnalytics).toHaveBeenCalledTimes(1);
+
+    listeners.get(IPC_EVENTS.INDEXING_FINISHED)?.({ payload: { changed: true } });
+    expect(store.dataRevision).toBe(1);
     await store.fetchAnalytics();
     expect(mocks.getAnalytics).toHaveBeenCalledTimes(2);
   });

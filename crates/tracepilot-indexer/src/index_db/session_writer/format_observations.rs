@@ -26,13 +26,28 @@ struct Row<'a> {
 /// holds once per session: no analytics or extractor version bump, which
 /// would re-index every session.
 pub(super) fn lists_request_records(conn: &Connection, session_id: &str) -> bool {
-    conn.query_row(
+    conn.prepare_cached(
         "SELECT EXISTS (SELECT 1 FROM session_format_observations
          WHERE session_id = ?1 AND kind = ?2 AND name LIKE 'api-request%')",
-        (session_id, KIND_RECORD),
-        |row| row.get(0),
     )
+    .and_then(|mut stmt| stmt.query_row((session_id, KIND_RECORD), |row| row.get(0)))
     .unwrap_or(false)
+}
+
+/// Bulk-load every session id whose stored observations list `api-request%`.
+pub(super) fn load_request_record_sessions(
+    conn: &Connection,
+) -> Result<std::collections::HashSet<String>> {
+    let mut stmt = conn.prepare(
+        "SELECT DISTINCT session_id FROM session_format_observations
+         WHERE kind = ?1 AND name LIKE 'api-request%'",
+    )?;
+    let rows = stmt.query_map([KIND_RECORD], |row| row.get::<_, String>(0))?;
+    let mut out = std::collections::HashSet::new();
+    for row in rows {
+        out.insert(row?);
+    }
+    Ok(out)
 }
 
 /// Replace the session's observations. `None` (a source that reports none)
@@ -43,17 +58,18 @@ pub(super) fn write(
     conn: &Connection,
     session_id: &str,
     format: Option<&FormatObservations>,
+    existed: bool,
 ) -> Result<()> {
-    if lists_request_records(conn, session_id) {
-        conn.execute(
-            "UPDATE sessions SET search_source_fingerprint = NULL WHERE id = ?1",
-            [session_id],
-        )?;
+    if existed {
+        if lists_request_records(conn, session_id) {
+            conn.prepare_cached(
+                "UPDATE sessions SET search_source_fingerprint = NULL WHERE id = ?1",
+            )?
+            .execute([session_id])?;
+        }
+        conn.prepare_cached("DELETE FROM session_format_observations WHERE session_id = ?1")?
+            .execute([session_id])?;
     }
-    conn.execute(
-        "DELETE FROM session_format_observations WHERE session_id = ?1",
-        [session_id],
-    )?;
     let Some(format) = format else {
         return Ok(());
     };

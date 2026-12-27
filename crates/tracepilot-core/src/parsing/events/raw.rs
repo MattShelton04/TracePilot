@@ -57,18 +57,19 @@ pub fn events_to_jsonl<T: Serialize>(events: &[T]) -> String {
     s
 }
 
-/// Visit envelopes one at a time, checking cancellation every 8 KiB scanned and
-/// between JSON records. The parser never accumulates a second raw-event vector.
-pub(super) fn visit_events_jsonl(
+/// Visit raw newline-delimited lines one at a time, checking cancellation every
+/// 8 KiB scanned and between records. When a line fits inside the buffered
+/// window, it is handed straight to `visit_line` without copying into a scratch
+/// buffer.
+pub(super) fn visit_jsonl_raw_lines(
     path: &Path,
     is_cancelled: &impl Fn() -> bool,
-    mut visit: impl FnMut(RawEvent),
-) -> Result<usize> {
+    mut visit_line: impl FnMut(usize, &[u8]),
+) -> Result<()> {
     let file = std::fs::File::open(path)
         .map_err(|e| TracePilotError::io_context("Failed to open", path.display(), e))?;
     let mut reader = BufReader::with_capacity(READ_BUFFER_BYTES, file);
     let mut bytes = Vec::new();
-    let mut malformed = 0;
     let mut line_number = 0;
     loop {
         crate::parsing::snapshot::check_cancelled(is_cancelled)?;
@@ -80,15 +81,43 @@ pub(super) fn visit_events_jsonl(
         let mut rest = buffer;
         let count = rest.skip_until(b'\n')?;
         let complete = count > 0 && buffer[count - 1] == b'\n';
+        if bytes.is_empty() && (complete || at_end) {
+            // Fast path: line sits contiguously in BufReader's buffer — zero copy.
+            line_number += 1;
+            visit_line(line_number, &buffer[..count]);
+            reader.consume(count);
+            if at_end {
+                break;
+            }
+            continue;
+        }
         bytes.extend_from_slice(&buffer[..count]);
         reader.consume(count);
         if !complete && !at_end {
             continue;
         }
         line_number += 1;
+        visit_line(line_number, &bytes);
+        bytes.clear();
+        if at_end {
+            break;
+        }
+    }
+    Ok(())
+}
+
+/// Visit envelopes one at a time, checking cancellation every 8 KiB scanned and
+/// between JSON records. The parser never accumulates a second raw-event vector.
+pub(super) fn visit_events_jsonl(
+    path: &Path,
+    is_cancelled: &impl Fn() -> bool,
+    mut visit: impl FnMut(RawEvent),
+) -> Result<usize> {
+    let mut malformed = 0;
+    visit_jsonl_raw_lines(path, is_cancelled, |line_number, bytes| {
         // A line cut inside a multi-byte character (a CLI killed mid-append)
         // is malformed like any other: it loses only itself.
-        let parsed = match std::str::from_utf8(&bytes).map(str::trim) {
+        let parsed = match std::str::from_utf8(bytes).map(str::trim) {
             Ok("") => None,
             Ok(line) => Some(parse_raw_event_line(line).map_err(|error| error.to_string())),
             Err(error) => Some(Err(format!("not UTF-8: {error}"))),
@@ -98,7 +127,7 @@ pub(super) fn visit_events_jsonl(
             Some(Ok(event)) => visit(event),
             Some(Err(error)) => {
                 malformed += 1;
-                match recover_appended_record(&bytes, is_copilot_event) {
+                match recover_appended_record(bytes, is_copilot_event) {
                     Some(event) => {
                         tracing::warn!(line = line_number, error = %error, "Kept the event appended after a cut-off line");
                         visit(event);
@@ -109,17 +138,13 @@ pub(super) fn visit_events_jsonl(
                 }
             }
         }
-        bytes.clear();
-        if at_end {
-            break;
-        }
-    }
+    })?;
     Ok(malformed)
 }
 
 /// A top-level Copilot event, not a payload object: the envelope's `type`
 /// and `data` plus the `id` or `timestamp` every CLI-written event carries.
-fn is_copilot_event(event: &RawEvent) -> bool {
+pub(super) fn is_copilot_event(event: &RawEvent) -> bool {
     event.id.is_some() || event.timestamp.is_some()
 }
 

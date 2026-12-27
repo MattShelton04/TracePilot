@@ -14,6 +14,7 @@ use super::sql::{
     MIGRATION_1, MIGRATION_2, MIGRATION_3, MIGRATION_4, MIGRATION_5, MIGRATION_6, MIGRATION_7,
     MIGRATION_8, MIGRATION_9, MIGRATION_10, MIGRATION_11, MIGRATION_13, MIGRATION_14, MIGRATION_15,
     MIGRATION_16, MIGRATION_17, MIGRATION_18, MIGRATION_19, MIGRATION_20, MIGRATION_26,
+    MIGRATION_27,
 };
 use tracepilot_core::utils::migrator::{Migration, MigrationPlan};
 
@@ -202,6 +203,12 @@ pub(super) static INDEX_DB_MIGRATIONS: &[Migration] = &[
         sql: MIGRATION_26,
         pre_hook: None,
     },
+    Migration {
+        version: 27,
+        name: "session search facets and compact search indexes",
+        sql: MIGRATION_27,
+        pre_hook: None,
+    },
 ];
 
 pub(super) static INDEX_DB_PLAN: MigrationPlan = MigrationPlan {
@@ -243,6 +250,51 @@ mod tests {
             )
             .expect("read migrated row");
         assert_eq!(row, ("copilot".into(), None, "primary".into(), 0, None));
+    }
+
+    #[test]
+    fn facet_upgrade_backfills_existing_content_and_keeps_fts_in_sync() {
+        let at = INDEX_DB_MIGRATIONS
+            .iter()
+            .position(|m| m.version == 27)
+            .unwrap();
+        let old = MigrationPlan {
+            migrations: &INDEX_DB_MIGRATIONS[..at],
+        };
+        let mut conn = Connection::open_in_memory().unwrap();
+        run_migrations(&mut conn, None, &old, &MigratorOptions::default()).unwrap();
+        conn.execute_batch(
+            "PRAGMA foreign_keys = ON;
+            INSERT INTO sessions (id, path) VALUES ('a', 'test');
+            INSERT INTO search_content (session_id, content_type, tool_name, content)
+            VALUES ('a','tool_call',NULL,'abc'), ('a','tool_call','','def'),
+                   ('a','tool_call','read','ghi'), ('a','tool_call','read','jkl');",
+        )
+        .unwrap();
+        let report =
+            run_migrations(&mut conn, None, &INDEX_DB_PLAN, &MigratorOptions::default()).unwrap();
+        assert_eq!(report.applied, [27]);
+        let counts = || {
+            conn.query_row(
+                "SELECT COUNT(*), COALESCE(SUM(row_count),0) FROM session_search_facets",
+                [],
+                |row| Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?)),
+            )
+            .unwrap()
+        };
+        assert_eq!(counts(), (3, 4));
+        conn.execute_batch(
+            "UPDATE search_content SET tool_name = 'read' WHERE tool_name IS NULL;
+            DELETE FROM search_content WHERE tool_name = '';",
+        )
+        .unwrap();
+        assert_eq!(counts(), (1, 3));
+        conn.execute_batch(
+            "DELETE FROM sessions WHERE id = 'a';
+            INSERT INTO search_fts(search_fts,rank) VALUES ('integrity-check',1);",
+        )
+        .unwrap();
+        assert_eq!(counts(), (0, 0));
     }
 
     #[test]

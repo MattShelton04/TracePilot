@@ -134,3 +134,29 @@ fn a_difference_in_any_column_counts_as_a_change() {
         .unwrap();
     assert_eq!(tool.as_deref(), Some("view"));
 }
+
+#[test]
+fn prefix_comparison_follows_rowids_across_interleaved_sessions() {
+    let (temp, db, id) = fixture();
+    let other = "22222222-2222-4222-8222-000000000002";
+    let dir = write_session(temp.path(), other, "other", "repo", "main", "user", "reply");
+    db.upsert_session(&dir).unwrap();
+    let other = SessionId::from_validated(other);
+
+    let mut snapshot = rows(&id, &["first", "second", "third"]);
+    snapshot[1].timestamp_unix = None;
+    snapshot[2].timestamp_unix = Some(1);
+    write(&db, &id, &snapshot[..1]);
+    write(&db, &other, &rows(&other, &["unrelated"]));
+    write(&db, &id, &snapshot);
+    let before = stored(&db);
+    write(&db, &id, &snapshot);
+    assert_eq!(stored(&db), before);
+    snapshot[2].content = "changed".into();
+    write(&db, &id, &snapshot);
+    let after = stored(&db);
+    assert_eq!(&after[..3], &before[..3]);
+    assert_eq!(after[3].1, "changed");
+    assert_eq!(hits(&db, "unrelated"), 1);
+    assert_fts_in_sync(&db);
+}

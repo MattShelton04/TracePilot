@@ -183,8 +183,8 @@ fn row_bytes(row: &SearchContentRow) -> usize {
         + row.metadata_json.as_ref().map_or(0, String::len)
 }
 
-/// Write the search content an incremental pass handed off, one session per
-/// transaction.
+/// Write the search content an incremental pass handed off, coalesced into
+/// one batch transaction per source to amortize FTS5 writes and commits.
 ///
 /// A session whose search files changed since phase 1 read them is left
 /// for the search pass, and the result is then incomplete. Run it under the
@@ -201,16 +201,49 @@ pub fn write_search_handoff(
     }
     let db = index_db::IndexDb::open_or_create(index_db_path)?;
     let mut written = 0;
-    for entry in &handoff.entries {
-        let source = entry.provider.source();
+    let mut entries = handoff.entries.into_iter().peekable();
+    while let Some(source) = entries.peek().map(|entry| entry.provider.source()) {
         let stop = || is_cancelled() || !scope.is_current(source);
         if stop() {
             return Ok(PassCoverage::incomplete(written, 0));
         }
-        match write_entry(&db, entry, &stop) {
-            Ok(()) => written += 1,
-            Err(error) => tracing::warn!(session_id = %entry.locator.id, error = %error,
-                "Handed-off search content not written; leaving it to the search pass"),
+        let mut prepared = Vec::new();
+        let mut fingerprints = Vec::new();
+        while entries
+            .peek()
+            .is_some_and(|entry| entry.provider.source() == source)
+        {
+            if stop() {
+                return Ok(PassCoverage::incomplete(written, 0));
+            }
+            let Some(entry) = entries.next() else {
+                break;
+            };
+            match verify_unchanged(&entry) {
+                Ok(()) => {
+                    prepared.push((entry.locator.id, entry.rows));
+                    fingerprints.push(entry.search_fingerprint);
+                }
+                Err(error) => tracing::warn!(session_id = %entry.locator.id, error = %error,
+                    "Handed-off search content not written; leaving it to the search pass"),
+            }
+        }
+        if prepared.is_empty() {
+            continue;
+        }
+        if prepared.len() == 1 {
+            let (id, rows) = &prepared[0];
+            match db.upsert_search_snapshot(source, id, rows, Some(&fingerprints[0]), &stop) {
+                Ok(_) => written += 1,
+                Err(error) => tracing::warn!(session_id = %id, error = %error,
+                    "Handed-off search content not written; leaving it to the search pass"),
+            }
+        } else {
+            match db.upsert_search_snapshots(source, &prepared, &fingerprints, &stop) {
+                Ok(count) => written += count,
+                Err(error) => tracing::warn!(error = %error,
+                    "Handed-off search batch not committed; leaving it to the search pass"),
+            }
         }
     }
     Ok(if written == total {
@@ -220,11 +253,7 @@ pub fn write_search_handoff(
     })
 }
 
-fn write_entry(
-    db: &index_db::IndexDb,
-    entry: &HandoffEntry,
-    stop: &impl Fn() -> bool,
-) -> Result<()> {
+fn verify_unchanged(entry: &HandoffEntry) -> Result<()> {
     let current = entry
         .provider
         .stored_search_fingerprint(&entry.provider.fingerprint(&entry.locator)?)?;
@@ -232,13 +261,6 @@ fn write_entry(
         &entry.search_fingerprint,
         &current,
         &entry.locator.primary_path,
-    )?;
-    db.upsert_search_snapshot(
-        entry.provider.source(),
-        &entry.locator.id,
-        &entry.rows,
-        Some(&entry.search_fingerprint),
-        stop,
     )?;
     Ok(())
 }

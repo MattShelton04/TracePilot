@@ -224,3 +224,39 @@ fn test_reopen_preserves_incremental_auto_vacuum() {
         .unwrap();
     assert_eq!(auto_vacuum, 2, "auto_vacuum should persist across reopens");
 }
+
+#[test]
+fn maintenance_reclaims_freelist_pages_beyond_first_step() {
+    let tmp = tempfile::tempdir().unwrap();
+    let db = IndexDb::open_or_create(&tmp.path().join("index.db")).unwrap();
+    let id = "vacuum-1111-1111-1111-111111111111";
+    let session_dir = write_session(tmp.path(), id, "Vacuum", "org/repo", "main", "hi", "hi");
+    db.upsert_session(&session_dir).unwrap();
+    let session_id = tracepilot_core::ids::SessionId::from_validated(id);
+    // Write enough rows to allocate dozens of pages, then clear to populate the freelist.
+    let rows = (0..400)
+        .map(|row| search_row(id, format!("row{row} {}", "payload ".repeat(60))))
+        .collect::<Vec<_>>();
+    db.upsert_search_content(&session_id, &rows).unwrap();
+    db.clear_search_content().unwrap();
+
+    let freelist_before: i64 = db
+        .conn
+        .query_row("PRAGMA freelist_count", [], |r| r.get(0))
+        .unwrap();
+    assert!(
+        freelist_before > 10,
+        "expected many freelist pages before maintenance, got {freelist_before}"
+    );
+
+    db.maintenance_force();
+
+    let freelist_after: i64 = db
+        .conn
+        .query_row("PRAGMA freelist_count", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(
+        freelist_after, 0,
+        "maintenance_force should reclaim all freelist pages, left {freelist_after}"
+    );
+}

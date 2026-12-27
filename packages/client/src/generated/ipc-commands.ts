@@ -66,6 +66,7 @@ export const IPC_COMMANDS = [
   "get_prompt_image",
   "get_pull_request_sessions",
   "get_result_context",
+  "get_running_sessions",
   "get_search_facets",
   "get_search_repositories",
   "get_search_stats",

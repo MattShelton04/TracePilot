@@ -22,10 +22,15 @@ impl IndexDb {
         session_id: &SessionId,
         rows: &[&SearchContentRow],
     ) -> Result<usize> {
+        // Collect only rowids from the covering session index, then visit
+        // the table in rowid order. Sorting the full projection would copy
+        // every message into a temp B-tree before comparing even one row.
         let mut statement = self.conn.prepare_cached(
             "SELECT id, content_type, turn_number, event_index, timestamp_unix,
                     tool_name, content, metadata_json
-             FROM search_content WHERE session_id = ?1 ORDER BY id",
+             FROM search_content
+             WHERE id IN (SELECT id FROM search_content WHERE session_id = ?1)
+             ORDER BY id",
         )?;
         let mut stored = statement.query([session_id.as_str()])?;
         let mut kept = 0;
@@ -43,10 +48,10 @@ impl IndexDb {
         }
         drop(stored);
         if let Some(id) = first_changed {
-            self.conn.execute(
-                "DELETE FROM search_content WHERE session_id = ?1 AND id >= ?2",
-                rusqlite::params![session_id.as_str(), id],
-            )?;
+            let mut del = self
+                .conn
+                .prepare_cached("DELETE FROM search_content WHERE session_id = ?1 AND id >= ?2")?;
+            del.execute(rusqlite::params![session_id.as_str(), id])?;
         }
         Ok(kept)
     }

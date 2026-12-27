@@ -319,29 +319,7 @@ fn claude_summary_is_cached_with_its_events_until_the_fingerprint_changes() {
     assert_eq!(summary.summary.as_deref(), Some("Second title"));
 }
 
-#[test]
-fn copilot_summary_is_still_derived_from_the_cached_events() {
-    let (_dir, session_path) = temp_session(&[
-        ("session.start", serde_json::json!({ "cwd": "/repo" })),
-        ("user.message", serde_json::json!({ "content": "hello" })),
-    ]);
-    let cache = event_cache(2);
-    let session = copilot_session(&session_path, "session-a");
-    let summary = load_cached_summary(&cache, &session).unwrap();
-    let expected = session
-        .provider
-        .summary_from_events(
-            &session.locator,
-            &load_cached_typed_events(&cache, &session).unwrap().0,
-        )
-        .unwrap();
-    assert_eq!(
-        serde_json::to_value(&summary).unwrap(),
-        serde_json::to_value(&expected).unwrap()
-    );
-    let mut lru = cache.lock().unwrap();
-    assert!(lru.get("session-a").unwrap().summary.is_none());
-}
+mod cache;
 
 #[test]
 fn detail_names_its_source_and_folder_and_otherwise_matches_the_summary() {
