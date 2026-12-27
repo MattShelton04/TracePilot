@@ -190,12 +190,19 @@ pub(crate) fn extract_search_content_cancellable(
                     let name_lower = name_str.to_ascii_lowercase();
                     let content = extract_tool_result(&name_lower, result);
                     if !content.is_empty() {
-                        let truncated = truncate_utf8(&content, MAX_TOOL_RESULT_BYTES);
+                        // Most extractors already return a bounded snippet.
+                        // Avoid copying it again, but keep large allocations
+                        // out of the queued rows for oversized results.
+                        let snippet = if content.len() > MAX_TOOL_RESULT_BYTES {
+                            truncate_utf8(&content, MAX_TOOL_RESULT_BYTES).to_owned()
+                        } else {
+                            content
+                        };
                         let mut row = SearchContentRowBuilder::new(session_id, turn, idx, ts_unix)
                             .with_tool_content(
                                 "tool_result",
                                 tool_name.map(str::to_string),
-                                truncated.to_string(),
+                                snippet,
                             );
                         row.metadata_json = native_metadata;
                         rows.push(row);

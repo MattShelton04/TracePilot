@@ -80,22 +80,27 @@ the corpus scale and overrides alongside results. The `large` fixture exercises
 many sessions; `massive` adds gigabytes of input and much larger individual logs.
 Use `massive` when assessing how memory scales beyond the preparation batch.
 
-Each batch is limited to 32 sessions and an estimated 16 MiB of event source; an
-oversized session is a batch of its own. Batches are written in order, one at a
-time, while up to 8 later batches and 96 MiB of estimated source are prepared on
-Rayon workers. A batch over that budget is prepared alone and may exceed it in
-memory; parsed representations, extracted rows and SQLite also consume memory.
-This is a bound on accumulated preparation across sessions, not a universal
-process-memory limit. Cancellation checkpoints cover directory scans, buffered reads, extraction and insertion
-chunks; individual JSON decoding and SQLite statements remain non-preemptible.
+Each batch is limited to 32 sessions and an estimated 16 MiB of event source.
+A larger session forms a batch of its own. The writer takes the earliest
+completed batch and refills the preparation queue before writing. This lets
+the next log start parsing while SQLite commits the previous results.
+Preparation is limited to eight batches and 96 MiB of estimated source.
+A single batch above 96 MiB is charged half that budget. Only one such batch
+can be in flight, including its write, but smaller logs can still progress.
+Parsed data, queued results, the writer's current batch and SQLite also use
+memory. The writer relies on its page cache. Read-only connections can map up
+to 256 MiB. When profiling RSS, report file-backed and anonymous pages separately.
 
-Trigger-maintained search writes coalesce prepared batches of at least 10 sessions
-into one transaction, with per-session savepoints for failed writes. Smaller
-batches keep individual commits so a few large sessions do not retain combined
-SQLite/FTS write state. Standalone writes use one transaction without a nested
-savepoint, avoiding a second in-memory rollback journal. Cancellation or a failed
-batch commit rolls back that batch; completed commits remain searchable. Source
-preparation happens before the transaction, so file reads do not hold the database
+Cancellation checkpoints cover directory scans, buffered reads, extraction and
+insertion chunks. Individual JSON decoding and SQLite statements remain
+non-preemptible.
+
+Search writes share one transaction for a batch of at least 10 sessions or
+a multi-session batch with at least 2,000 rows. Each session gets a savepoint
+to isolate failures. Smaller batches commit one session at a time without a
+nested savepoint, avoiding a second in-memory rollback journal. Cancellation
+or a failed commit rolls back that batch. Earlier commits remain searchable.
+Source preparation happens before the transaction, so file reads do not hold the database
 write lock. Compare fresh and incremental phases when changing this boundary:
 per-session commits can substantially increase transaction and WAL/checkpoint work.
 

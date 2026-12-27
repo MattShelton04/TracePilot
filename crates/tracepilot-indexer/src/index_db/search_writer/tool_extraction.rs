@@ -49,9 +49,11 @@ pub(super) fn flatten_json_value(value: &serde_json::Value) -> String {
 /// it repeats or extends `content` for shells, and carries the diff that an
 /// edit's `content` ("File updated") lacks. Key names are never included,
 /// since search snippets show this text as it is.
-fn result_text(result: &serde_json::Value) -> Option<String> {
+fn result_text(result: &serde_json::Value, max_bytes: usize) -> Option<String> {
+    // Large tool results may contain megabytes. Copy just the search prefix.
+    let snippet = |text: &str| truncate_utf8(text, max_bytes).to_owned();
     if let Some(text) = result.as_str() {
-        return Some(text.to_string()).filter(|t| !t.trim().is_empty());
+        return (!text.trim().is_empty()).then(|| snippet(text));
     }
     let field = |key| {
         result
@@ -60,22 +62,27 @@ fn result_text(result: &serde_json::Value) -> Option<String> {
             .filter(|t| !t.trim().is_empty())
     };
     match (field("content"), field("detailedContent")) {
-        (Some(content), Some(detailed)) => Some(if content.contains(detailed.trim()) {
-            content.to_string()
-        } else if detailed.starts_with(content) {
-            detailed.to_string()
-        } else {
-            format!("{content}\n{detailed}")
-        }),
-        (content, detailed) => content.or(detailed).map(str::to_string),
+        (Some(content), Some(detailed)) => Some(
+            if content.len() >= max_bytes || content.contains(detailed.trim()) {
+                snippet(content)
+            } else if detailed.starts_with(content) {
+                snippet(detailed)
+            } else {
+                // Only the requested prefix can reach the search index.
+                let remaining = max_bytes - content.len() - 1;
+                let suffix = truncate_utf8(detailed, remaining);
+                format!("{content}\n{suffix}")
+            },
+        ),
+        (content, detailed) => content.or(detailed).map(snippet),
     }
 }
 
 /// [`result_text`], or the flattened result when it has no text, cut to
 /// `max_bytes`.
 fn result_text_or_flattened(result: &serde_json::Value, max_bytes: usize) -> String {
-    let text = result_text(result).unwrap_or_else(|| flatten_json_with_keys(result));
-    truncate_utf8(&text, max_bytes).to_string()
+    result_text(result, max_bytes)
+        .unwrap_or_else(|| truncate_utf8(&flatten_json_with_keys(result), max_bytes).to_owned())
 }
 
 /// Flatten a serde_json::Value preserving keys as "key: value" pairs. Only
@@ -158,8 +165,8 @@ pub(super) fn extract_tool_result(tool_name_lower: &str, result: &serde_json::Va
                 let t = truncate_utf8(output, EXTRACT_SHELL_OUTPUT);
                 return t.to_string();
             }
-            if let Some(text) = result_text(result) {
-                return truncate_utf8(&text, EXTRACT_SHELL_FALLBACK).to_string();
+            if let Some(text) = result_text(result, EXTRACT_SHELL_FALLBACK) {
+                return text;
             }
             if let Some(stderr) = result.get("stderr").and_then(|v| v.as_str())
                 && !stderr.is_empty()

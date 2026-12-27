@@ -81,8 +81,25 @@ pub(super) fn prepare_and_write<T: Send>(
             if stop() {
                 return Ok(Outcome::Stopped);
             }
-            // Admit batches while the budget allows; always keep one in flight.
-            while !remaining.is_empty() {
+            // Take the earliest complete batch. A slow earlier parse must
+            // not hold up the other workers or the writer.
+            let ready = in_flight
+                .iter()
+                .find(|(_, batch)| batch.missing == 0)
+                .map(|(seq, _)| *seq);
+            let done = ready.and_then(|seq| in_flight.remove(&seq));
+            if let Some(batch) = &done {
+                bytes_in_flight -= batch.charge.bytes;
+                if batch.charge.oversized {
+                    oversized_in_flight = false;
+                }
+            }
+            // Refill before writing. Two 60 MiB logs cannot be parsed together,
+            // but the first log has already been reduced to its prepared rows.
+            // For an unbounded single log keep the original exclusive slot
+            // until the writer releases those rows too.
+            let writing_oversized = done.as_ref().is_some_and(|batch| batch.charge.oversized);
+            while !remaining.is_empty() && !writing_oversized {
                 let mut rest = remaining;
                 let batch = super::batches::take_batch(&mut rest);
                 let charge = Charge::of(batch_bytes(batch));
@@ -110,34 +127,19 @@ pub(super) fn prepare_and_write<T: Send>(
                 oversized_in_flight |= charge.oversized;
                 in_flight.insert(seq, InFlight::new(batch, charge));
             }
-            if in_flight.is_empty() {
-                return Ok(Outcome::Finished);
-            }
-            // The earliest batch that is fully prepared, so a large session
-            // still being parsed never holds up the ones behind it.
-            let ready = in_flight
-                .iter()
-                .find(|(_, batch)| batch.missing == 0)
-                .map(|(seq, _)| *seq);
-            let Some(ready) = ready else {
-                // On a timeout, poll `stop` again. This scope holds a
-                // sender, so the channel never disconnects.
-                if let Ok((seq, index, result)) = receiver.recv_timeout(Duration::from_millis(5)) {
-                    let result = result.unwrap_or_else(|payload| panic::resume_unwind(payload));
-                    if let Some(batch) = in_flight.get_mut(&seq) {
-                        batch.fill(index, result);
-                    }
-                }
-                continue;
-            };
-            if let Some(done) = in_flight.remove(&ready) {
-                bytes_in_flight -= done.charge.bytes;
-                if done.charge.oversized {
-                    oversized_in_flight = false;
-                }
+            if let Some(done) = done {
                 let results = done.results.into_iter().flatten().collect();
                 if let Flow::Stop = write(done.batch, results)? {
                     return Ok(Outcome::Finished);
+                }
+            } else if in_flight.is_empty() {
+                return Ok(Outcome::Finished);
+            } else if let Ok((seq, index, result)) = receiver.recv_timeout(Duration::from_millis(5))
+            {
+                // On timeout, loop to poll stop. The scope owns a sender.
+                let result = result.unwrap_or_else(|payload| panic::resume_unwind(payload));
+                if let Some(batch) = in_flight.get_mut(&seq) {
+                    batch.fill(index, result);
                 }
             }
         }

@@ -274,3 +274,30 @@ fn a_stop_after_a_batch_is_prepared_and_before_it_is_written_writes_nothing() {
     assert_eq!(outcome, Outcome::Stopped);
     assert_eq!(writes, 0);
 }
+
+#[test]
+fn refills_preparation_budget_before_writing_a_large_batch() {
+    // Each log fits alone. The second parse should start while the writer
+    // owns the first result, even with just one preparation worker.
+    let all = sessions(&[60 * MIB, 60 * MIB]);
+    let refs: Vec<_> = all.iter().collect();
+    let started = AtomicUsize::new(0);
+    let mut written = Vec::new();
+    prepare_and_write(
+        &refs,
+        &|session, _| {
+            started.fetch_add(1, Ordering::SeqCst);
+            index_of(session)
+        },
+        &|| false,
+        |_, results| {
+            if written.is_empty() {
+                assert!(wait_for(&started, 2), "workers idle during the first write");
+            }
+            written.extend(results);
+            Ok(Flow::Continue)
+        },
+    )
+    .unwrap();
+    assert_eq!(written, [0, 1]);
+}
