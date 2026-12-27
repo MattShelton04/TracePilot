@@ -108,7 +108,7 @@ where
     }
     let path = key.0.clone();
     let value: CmdResult<V> = blocking_cmd!({
-        let db = IndexDb::open_readonly(&path)?;
+        let db = crate::helpers::open_pooled_readonly(&path)?;
         Ok::<V, BindingsError>(read(&db)?)
     });
     let value = value?;
@@ -127,6 +127,7 @@ pub fn invalidate_index_read_caches() {
     FACETS_CACHE.invalidate();
     TOOL_NAMES_CACHE.invalidate();
     FTS_HEALTH_CACHE.invalidate();
+    crate::helpers::invalidate_locator_cache();
 }
 
 /// How often the read caches have been invalidated, for other modules' tests.

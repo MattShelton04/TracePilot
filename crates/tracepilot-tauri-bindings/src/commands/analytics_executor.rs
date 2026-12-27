@@ -256,11 +256,11 @@ fn with_rebuild_hint(error: BindingsError) -> BindingsError {
 
 /// The index at `path` when it opens and holds no sessions, which
 /// [`open_index_db`] treats the same as a missing one.
-fn open_empty_index(path: &Path) -> Option<IndexDb> {
+fn open_empty_index(path: &Path) -> Option<crate::helpers::PooledIndexDb> {
     if !path.exists() {
         return None;
     }
-    let db = IndexDb::open_readonly(path).ok()?;
+    let db = crate::helpers::open_pooled_readonly(path).ok()?;
     (db.session_count().ok()? == 0).then_some(db)
 }
 

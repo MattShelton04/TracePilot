@@ -38,7 +38,7 @@ pub async fn list_sessions(
     blocking_cmd!({
         // Fast path: query the index DB (single SQLite read, no per-session I/O)
         if index_path.exists() {
-            let db = tracepilot_indexer::index_db::IndexDb::open_readonly(&index_path)?;
+            let db = crate::helpers::open_pooled_readonly(&index_path)?;
 
             // Check if index has any sessions; if empty, fall through to disk scan
             let count = db.session_count().unwrap_or(0);

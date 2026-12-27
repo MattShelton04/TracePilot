@@ -11,6 +11,7 @@ use crate::error::BindingsError;
 
 mod cache;
 mod db;
+mod db_pool;
 mod definition_repos;
 mod emit;
 mod locator;
@@ -38,17 +39,18 @@ pub(crate) fn mutex_poisoned() -> BindingsError {
 
 /// Successfully opened index database with a precomputed session count.
 pub(crate) struct OpenIndexDb {
-    pub db: tracepilot_indexer::index_db::IndexDb,
+    pub db: db_pool::PooledIndexDb,
     pub session_count: usize,
 }
 
 pub(crate) use cache::{indexed_sessions_to_list_items, load_summary_list_item, read_config};
 pub(crate) use db::{open_index_db, remove_index_db_files};
+pub(crate) use db_pool::{PooledIndexDb, open_pooled_readonly};
 pub(crate) use definition_repos::definition_repo_roots;
 pub(crate) use emit::{emit_best_effort, emit_indexing_progress};
 pub(crate) use locator::{
-    explorer_roots, explorer_scratchpad, require_capability, require_copilot_layout,
-    resolve_session, with_session_locator,
+    explorer_roots, explorer_scratchpad, invalidate_locator_cache, require_capability,
+    require_copilot_layout, resolve_session, with_session_locator,
 };
 pub(crate) use path::{
     has_local_root, validate_path_within, validate_path_within_any, validate_write_path_within,

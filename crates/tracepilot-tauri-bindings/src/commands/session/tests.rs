@@ -320,7 +320,7 @@ fn claude_summary_is_cached_with_its_events_until_the_fingerprint_changes() {
 }
 
 #[test]
-fn copilot_summary_is_still_derived_from_the_cached_events() {
+fn copilot_summary_is_derived_and_cached_until_fingerprint_changes() {
     let (_dir, session_path) = temp_session(&[
         ("session.start", serde_json::json!({ "cwd": "/repo" })),
         ("user.message", serde_json::json!({ "content": "hello" })),
@@ -339,8 +339,39 @@ fn copilot_summary_is_still_derived_from_the_cached_events() {
         serde_json::to_value(&summary).unwrap(),
         serde_json::to_value(&expected).unwrap()
     );
-    let mut lru = cache.lock().unwrap();
-    assert!(lru.get("session-a").unwrap().summary.is_none());
+    {
+        let mut lru = cache.lock().unwrap();
+        let entry = lru.get_mut("session-a").unwrap();
+        let cached = entry
+            .summary
+            .as_deref()
+            .expect("Copilot summary should be lazily cached");
+        let mut sentinel = cached.clone();
+        sentinel.summary = Some("Served from cache".into());
+        entry.summary = Some(Arc::new(sentinel));
+    }
+    let second = load_cached_summary(&cache, &session).unwrap();
+    assert_eq!(second.summary.as_deref(), Some("Served from cache"));
+}
+
+#[test]
+fn turn_cache_reuses_ipc_prepared_arc_without_cloning() {
+    let (_dir, session_path) = temp_session(&[
+        ("session.start", serde_json::json!({ "cwd": "/repo" })),
+        ("user.message", serde_json::json!({ "content": "hello" })),
+        (
+            "assistant.message",
+            serde_json::json!({ "content": "world" }),
+        ),
+    ]);
+    let events = event_cache(2);
+    let turns = Arc::new(std::sync::Mutex::new(crate::cache::build_session_lru(2)));
+    let session = copilot_session(&session_path, "session-turns");
+
+    let (first, _) = super::turns::load_cached_turns(&session, &turns, &events).unwrap();
+    let (second, _) = super::turns::load_cached_turns(&session, &turns, &events).unwrap();
+    assert!(Arc::ptr_eq(&first, &second));
+    assert_eq!(first.len(), 1);
 }
 
 #[test]

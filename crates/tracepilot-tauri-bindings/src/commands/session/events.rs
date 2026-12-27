@@ -44,18 +44,33 @@ pub async fn get_session_events(
     let cache = cache.inner().clone();
 
     with_session_locator(&state, sid, move |session| {
-        let (all_events, _) = load_cached_typed_events(&cache, &session)?;
+        // Copilot's EventCache keeps compact events (dropping duplicate raw.data
+        // trees on known non-incident events), so the Raw Events debug inspector
+        // loads full raw events on demand; other sources keep raw.data in cache.
+        let owned_raw: Vec<TypedEvent>;
+        let cached_events: std::sync::Arc<Vec<TypedEvent>>;
+        let all_events: &[TypedEvent] =
+            if session.locator.source == tracepilot_core::provider::SessionSource::Copilot {
+                owned_raw = session
+                    .provider
+                    .load_events(&session.locator, &|| false)?
+                    .unwrap_or_default();
+                &owned_raw
+            } else {
+                cached_events = load_cached_typed_events(&cache, &session)?.0;
+                &cached_events
+            };
 
         let all_event_types: Vec<String> = {
             let mut types = std::collections::BTreeSet::new();
-            for event in all_events.iter() {
-                types.insert(event.event_type.to_string());
+            for event in all_events {
+                types.insert(event.event_type.as_str());
             }
-            types.into_iter().collect()
+            types.into_iter().map(str::to_owned).collect()
         };
 
         let (events, total_count, has_more) =
-            page_events(&all_events, event_type.as_deref(), offset, limit);
+            page_events(all_events, event_type.as_deref(), offset, limit);
 
         Ok(EventsResponse {
             events,
@@ -80,7 +95,7 @@ fn page_events(
     let matching: Vec<(usize, &TypedEvent)> = all_events
         .iter()
         .enumerate()
-        .filter(|(_, e)| event_type.is_none_or(|t| e.event_type.to_string() == t))
+        .filter(|(_, e)| event_type.is_none_or(|t| e.event_type.as_str() == t))
         .collect();
 
     let total_count = matching.len();
@@ -93,7 +108,7 @@ fn page_events(
         .iter()
         .map(|&(index, event)| EventItem {
             index,
-            event_type: event.event_type.to_string(),
+            event_type: event.event_type.as_str().to_owned(),
             timestamp: event.raw.timestamp.as_ref().map(|ts| ts.to_rfc3339()),
             id: event.raw.id.clone(),
             parent_id: event.raw.parent_id.clone(),

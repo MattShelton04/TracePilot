@@ -233,7 +233,7 @@ pub async fn discover_repos_from_sessions(
         let cwds = if !index_path.exists() {
             Vec::new()
         } else {
-            let db = tracepilot_indexer::index_db::IndexDb::open_readonly(&index_path)?;
+            let db = crate::helpers::open_pooled_readonly(&index_path)?;
             db.distinct_session_cwds()?
         };
         Ok::<_, BindingsError>(

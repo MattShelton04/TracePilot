@@ -47,7 +47,7 @@ pub async fn get_session_prompt_cache(
 /// The most common TTL per model across indexed sessions. An unavailable
 /// index yields an empty registry, so windows degrade to "unavailable".
 fn load_ttl_registry(index_path: &Path) -> Vec<(String, u64)> {
-    let ttls = tracepilot_indexer::index_db::IndexDb::open_readonly(index_path)
+    let ttls = crate::helpers::open_pooled_readonly(index_path)
         .and_then(|db| db.query_observed_cache_ttls());
     match ttls {
         Ok(ttls) => ttls

@@ -278,6 +278,15 @@ impl SessionEventType {
             Err(_) => Self::Unknown(s.to_owned()),
         }
     }
+
+    /// Borrow the wire-format event type string without allocating.
+    #[inline]
+    pub fn as_str(&self) -> &str {
+        match self {
+            Self::Unknown(s) => s.as_str(),
+            other => other.into(),
+        }
+    }
 }
 
 impl Serialize for SessionEventType {
@@ -285,7 +294,7 @@ impl Serialize for SessionEventType {
     where
         S: serde::Serializer,
     {
-        serializer.serialize_str(&self.to_string())
+        serializer.serialize_str(self.as_str())
     }
 }
 

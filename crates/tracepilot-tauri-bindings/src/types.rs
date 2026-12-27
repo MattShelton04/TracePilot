@@ -22,9 +22,9 @@ pub(crate) struct SourceStamp {
     pub events_file_mtime: Option<std::time::SystemTime>,
 }
 
-/// Cached turns for a single session, keyed by session ID in the LRU.
+/// Cached IPC-ready turns for a single session, keyed by session ID in the LRU.
 pub(crate) struct CachedTurns {
-    pub turns: Vec<tracepilot_core::ConversationTurn>,
+    pub turns: Arc<Vec<tracepilot_core::ConversationTurn>>,
     pub stamp: SourceStamp,
 }
 
@@ -33,9 +33,12 @@ pub(crate) type TurnCache = Arc<Mutex<lru::LruCache<String, CachedTurns>>>;
 /// Cached typed events for a single session, keyed by session ID in the LRU.
 pub(crate) struct CachedEvents {
     pub events: Arc<Vec<tracepilot_core::parsing::events::TypedEvent>>,
-    /// The display summary from the same load, for sources whose summary
-    /// needs more than the events (every source but Copilot).
+    /// The display summary from the same load (populated upfront for non-Copilot
+    /// sources, or lazily on first `get_session_detail` for Copilot).
     pub summary: Option<Arc<tracepilot_core::SessionSummary>>,
+    /// Pre-counted incident totals for `get_session_detail` (outer `None` = not
+    /// yet computed; inner `None` = session has no events).
+    pub incident_totals: Option<Option<IncidentTotals>>,
     pub stamp: SourceStamp,
 }
 
@@ -46,7 +49,7 @@ pub(crate) type EventCache = Arc<Mutex<lru::LruCache<String, CachedEvents>>>;
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TurnsResponse {
-    pub turns: Vec<tracepilot_core::ConversationTurn>,
+    pub turns: Arc<Vec<tracepilot_core::ConversationTurn>>,
     pub events_file_size: u64,
     pub events_file_mtime: Option<i64>,
 }
@@ -81,7 +84,7 @@ pub struct SessionDetailResponse {
 /// A session's incident totals. The index keeps a row for every error but at
 /// most 100 warning, compaction and truncation rows, so a long session's
 /// `get_session_incidents` list undercounts those kinds; these don't.
-#[derive(Debug, Default, Serialize, PartialEq, Eq)]
+#[derive(Debug, Default, Clone, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct IncidentTotals {
     /// Errors, rate limits included (as `sessions.error_count`).

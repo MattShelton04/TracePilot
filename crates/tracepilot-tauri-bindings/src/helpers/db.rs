@@ -5,13 +5,14 @@ use std::path::Path;
 use tracing::warn;
 
 use super::OpenIndexDb;
+use super::db_pool::{close_pooled_readers, open_pooled_readonly};
 
 pub(crate) fn open_index_db(index_path: &std::path::Path) -> Option<OpenIndexDb> {
     if !index_path.exists() {
         return None;
     }
 
-    let db = match tracepilot_indexer::index_db::IndexDb::open_readonly(index_path) {
+    let db = match open_pooled_readonly(index_path) {
         Ok(db) => db,
         Err(e) => {
             warn!(
@@ -46,6 +47,8 @@ pub(crate) fn open_index_db(index_path: &std::path::Path) -> Option<OpenIndexDb>
 /// Missing files are silently ignored to avoid TOCTOU races (WAL/SHM are managed
 /// dynamically by SQLite and may vanish between checks).
 pub(crate) fn remove_index_db_files(index_path: &Path) -> Result<(), BindingsError> {
+    close_pooled_readers();
+
     let wal = index_path.with_extension("db-wal");
     let shm = index_path.with_extension("db-shm");
 
