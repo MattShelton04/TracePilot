@@ -9,6 +9,7 @@
 //! - `tool_extraction` — Tool-specific JSON→text extractors and JSON flatteners
 //! - `text` — Which row text the `search_content` CHECK accepts
 
+mod bulk;
 mod content_extraction;
 mod diff;
 #[cfg(test)]
@@ -119,6 +120,36 @@ impl IndexDb {
         stored.is_ok_and(|(source, _)| source.as_deref() != Some(current.as_str()))
     }
 
+    /// Load `(search_source_fingerprint, search_extractor_version)` for every
+    /// indexed session in one query so Phase 2 avoids N+1 SQLite lookups while
+    /// preserving exact `WHERE id = ?1` semantics (including cross-source IDs).
+    pub(crate) fn load_search_staleness_map(
+        &self,
+    ) -> Result<std::collections::HashMap<String, (Option<String>, i64)>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id,
+                    CASE WHEN search_indexed_at IS NULL THEN NULL ELSE search_source_fingerprint END,
+                    COALESCE(search_extractor_version, 0)
+             FROM sessions",
+        )?;
+        let rows = stmt.query_map([], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                (row.get::<_, Option<String>>(1)?, row.get::<_, i64>(2)?),
+            ))
+        })?;
+        let mut map = std::collections::HashMap::new();
+        for row in rows {
+            let (id, val) = row?;
+            map.insert(id, val);
+        }
+        Ok(map)
+    }
+
+    pub(crate) fn search_extractor_version(source: SessionSource) -> i64 {
+        extractor_version(source)
+    }
+
     /// Index search content for a single Copilot session.
     /// Deletes existing content and inserts new rows, all within a transaction.
     pub fn upsert_search_content(
@@ -129,9 +160,11 @@ impl IndexDb {
         self.upsert_search_snapshot(SessionSource::Copilot, session_id, rows, None, &|| false)
     }
 
-    /// Commit one bounded preparation batch together to amortize commit cost, while
-    /// per-session savepoints retain last-good rows when an individual write fails.
-    /// Cancellation or unwinding rolls back the entire current batch.
+    /// Commit one bounded preparation batch together to amortize commit and
+    /// FTS5 write cost: suppresses `search_content_ai` once for the batch,
+    /// isolates each session in a savepoint so individual failures keep their
+    /// last-good rows, then indexes all newly inserted rows into `search_fts`
+    /// in a single sequential `ORDER BY id` pass before restoring the trigger.
     pub(crate) fn upsert_search_snapshots(
         &self,
         source: SessionSource,
@@ -139,23 +172,45 @@ impl IndexDb {
         fingerprints: &[String],
         is_cancelled: &impl Fn() -> bool,
     ) -> Result<usize> {
+        if session_rows.is_empty() {
+            return Ok(0);
+        }
         let transaction = self.conn.unchecked_transaction()?;
+        let previous_max: i64 = self.conn.query_row(
+            "SELECT COALESCE(MAX(id), 0) FROM search_content",
+            [],
+            |row| row.get(0),
+        )?;
+        self.conn
+            .execute_batch("DROP TRIGGER IF EXISTS search_content_ai;")?;
+
         let mut indexed = 0;
+        let mut added_any = false;
         for ((session_id, rows), fingerprint) in session_rows.iter().zip(fingerprints) {
             tracepilot_core::parsing::snapshot::check_cancelled(is_cancelled)?;
-            match self.upsert_search_snapshot(
+            self.conn.execute_batch("SAVEPOINT upsert_search")?;
+            match self.write_search_snapshot_inner(
                 source,
                 session_id,
                 rows,
                 Some(fingerprint),
                 is_cancelled,
+                false,
             ) {
-                Ok(_) => indexed += 1,
+                Ok((_, added)) => {
+                    self.conn.execute_batch("RELEASE upsert_search")?;
+                    indexed += 1;
+                    added_any |= added > 0;
+                }
                 Err(error) => {
-                    // SQLITE_FULL/IOERR and RAISE(ROLLBACK) can end the outer
-                    // transaction too. Never let later savepoints commit alone.
                     if self.conn.is_autocommit() {
                         return Err(error);
+                    }
+                    if let Err(rb_err) = self.conn.execute_batch("ROLLBACK TO upsert_search") {
+                        tracing::warn!(error = %rb_err, "ROLLBACK TO upsert_search failed");
+                    }
+                    if let Err(rel_err) = self.conn.execute_batch("RELEASE upsert_search") {
+                        tracing::warn!(error = %rel_err, "RELEASE upsert_search failed");
                     }
                     tracepilot_core::parsing::snapshot::check_cancelled(is_cancelled)?;
                     tracing::warn!(session_id = %session_id, error = %error,
@@ -164,6 +219,14 @@ impl IndexDb {
             }
         }
         tracepilot_core::parsing::snapshot::check_cancelled(is_cancelled)?;
+        if added_any {
+            self.conn.execute(
+                "INSERT INTO search_fts(rowid, content)
+                 SELECT id, content FROM search_content WHERE id > ?1 ORDER BY id",
+                [previous_max],
+            )?;
+        }
+        self.conn.execute_batch(INSERT_TRIGGER)?;
         transaction.commit()?;
         Ok(indexed)
     }
@@ -181,12 +244,13 @@ impl IndexDb {
             // subjournal across all statements of a large session replacement.
             // A standalone RAII transaction already provides atomic rollback.
             let transaction = self.conn.unchecked_transaction()?;
-            let count = self.write_search_snapshot(
+            let (count, _) = self.write_search_snapshot_inner(
                 source,
                 session_id,
                 rows,
                 source_fingerprint,
                 is_cancelled,
+                true,
             )?;
             tracepilot_core::parsing::snapshot::check_cancelled(is_cancelled)?;
             transaction.commit()?;
@@ -195,9 +259,15 @@ impl IndexDb {
 
         // A shared batch needs session-level isolation inside its transaction.
         self.conn.execute_batch("SAVEPOINT upsert_search")?;
-        match self.write_search_snapshot(source, session_id, rows, source_fingerprint, is_cancelled)
-        {
-            Ok(count) => {
+        match self.write_search_snapshot_inner(
+            source,
+            session_id,
+            rows,
+            source_fingerprint,
+            is_cancelled,
+            true,
+        ) {
+            Ok((count, _)) => {
                 self.conn.execute_batch("RELEASE upsert_search")?;
                 Ok(count)
             }
@@ -215,15 +285,17 @@ impl IndexDb {
     }
 
     /// Replace one snapshot inside the transaction owned by the caller.
-    /// Refuses a session another source owns, like the metadata upsert.
-    fn write_search_snapshot(
+    /// When `manage_fts_trigger` is false, the caller has already dropped
+    /// `search_content_ai` and will sync `search_fts` once for the whole batch.
+    fn write_search_snapshot_inner(
         &self,
         source: SessionSource,
         session_id: &SessionId,
         rows: &[SearchContentRow],
         source_fingerprint: Option<&str>,
         is_cancelled: &impl Fn() -> bool,
-    ) -> Result<usize> {
+        manage_fts_trigger: bool,
+    ) -> Result<(usize, usize)> {
         ensure_same_source(&self.conn, session_id.as_str(), source)?;
         let non_empty: Vec<&SearchContentRow> = rows.iter().filter(|r| is_searchable(r)).collect();
         // A growing session keeps its stored rows and adds the new ones.
@@ -231,26 +303,25 @@ impl IndexDb {
         tracepilot_core::parsing::snapshot::check_cancelled(is_cancelled)?;
         let added = &non_empty[kept..];
         if added.is_empty() {
-            return self.mark_search_indexed(
-                source,
-                session_id,
-                source_fingerprint,
-                non_empty.len(),
-            );
+            let count =
+                self.mark_search_indexed(source, session_id, source_fingerprint, non_empty.len())?;
+            return Ok((count, 0));
         }
-        // FTS5 writes its pending terms out at every statement savepoint, so
-        // the insert trigger, firing inside each multi-row INSERT, leaves many
-        // small segments to merge later. Index the new rows in one statement
-        // instead. The trigger is dropped and recreated inside the caller's
-        // transaction, so a rollback restores it.
-        let previous_max: i64 = self.conn.query_row(
-            "SELECT COALESCE(MAX(id), 0) FROM search_content",
-            [],
-            |row| row.get(0),
-        )?;
-        self.conn
-            .execute_batch("DROP TRIGGER IF EXISTS search_content_ai;")?;
-        for chunk in added.chunks(256) {
+        let previous_max: i64 = if manage_fts_trigger {
+            let max = self.conn.query_row(
+                "SELECT COALESCE(MAX(id), 0) FROM search_content",
+                [],
+                |row| row.get(0),
+            )?;
+            self.conn
+                .execute_batch("DROP TRIGGER IF EXISTS search_content_ai;")?;
+            max
+        } else {
+            0
+        };
+        // Exact multiple of BATCH_CHUNK_SIZE (100) avoids a partial-chunk
+        // statement prepare on every slice boundary.
+        for chunk in added.chunks(200) {
             tracepilot_core::parsing::snapshot::check_cancelled(is_cancelled)?;
             batched_insert(
                 &self.conn,
@@ -272,15 +343,19 @@ impl IndexDb {
             )?;
         }
         tracepilot_core::parsing::snapshot::check_cancelled(is_cancelled)?;
-        // AUTOINCREMENT ids: this session's rows are exactly those above the
-        // previous maximum, and rowid order keeps FTS5 writes sequential.
-        self.conn.execute(
-            "INSERT INTO search_fts(rowid, content)
-             SELECT id, content FROM search_content WHERE id > ?1 ORDER BY id",
-            [previous_max],
-        )?;
-        self.conn.execute_batch(INSERT_TRIGGER)?;
-        self.mark_search_indexed(source, session_id, source_fingerprint, non_empty.len())
+        if manage_fts_trigger {
+            // AUTOINCREMENT ids: this session's rows are exactly those above the
+            // previous maximum, and rowid order keeps FTS5 writes sequential.
+            self.conn.execute(
+                "INSERT INTO search_fts(rowid, content)
+                 SELECT id, content FROM search_content WHERE id > ?1 ORDER BY id",
+                [previous_max],
+            )?;
+            self.conn.execute_batch(INSERT_TRIGGER)?;
+        }
+        let count =
+            self.mark_search_indexed(source, session_id, source_fingerprint, non_empty.len())?;
+        Ok((count, added.len()))
     }
 
     fn mark_search_indexed(
@@ -291,16 +366,16 @@ impl IndexDb {
         count: usize,
     ) -> Result<usize> {
         let now = chrono::Utc::now().to_rfc3339();
-        self.conn.execute(
+        let mut stmt = self.conn.prepare_cached(
             "UPDATE sessions SET search_indexed_at = ?1, search_extractor_version = ?2,
                 search_source_fingerprint = ?4 WHERE id = ?3",
-            params![
-                now,
-                extractor_version(source),
-                session_id.as_str(),
-                source_fingerprint
-            ],
         )?;
+        stmt.execute(params![
+            now,
+            extractor_version(source),
+            session_id.as_str(),
+            source_fingerprint
+        ])?;
         Ok(count)
     }
 
@@ -321,172 +396,5 @@ impl IndexDb {
              COMMIT;",
         )?;
         Ok(())
-    }
-
-    /// Bulk-write search content for multiple sessions, bypassing per-row FTS triggers.
-    ///
-    /// Instead of firing FTS5 insert/delete triggers on every row (the normal path),
-    /// this method:
-    /// 1. Drops FTS sync triggers
-    /// 2. Deletes + inserts all content rows into `search_content` (fast without FTS overhead)
-    /// 3. Rebuilds the FTS5 index in a single pass
-    /// 4. Recreates the triggers
-    ///
-    /// This is dramatically faster for bulk operations (e.g., first-time indexing)
-    /// because FTS5 rebuild is O(N) vs O(N log N) for per-row trigger updates.
-    ///
-    /// **Not suitable for single-session updates** — use `upsert_search_content` for that.
-    pub fn bulk_write_search_content(
-        &self,
-        session_rows: &[(SessionId, Vec<SearchContentRow>)],
-    ) -> Result<usize> {
-        self.bulk_write_search_snapshots(SessionSource::Copilot, session_rows, &[], &|| false)
-    }
-
-    /// Fails the whole batch if any session belongs to another source; the
-    /// caller then retries per session, which skips only the conflict.
-    pub(crate) fn bulk_write_search_snapshots(
-        &self,
-        source: SessionSource,
-        session_rows: &[(SessionId, Vec<SearchContentRow>)],
-        fingerprints: &[String],
-        is_cancelled: &impl Fn() -> bool,
-    ) -> Result<usize> {
-        let total_start = std::time::Instant::now();
-        self.conn.execute_batch("BEGIN")?;
-
-        let result = (|| -> Result<usize> {
-            // Step 1: Drop FTS triggers to avoid per-row index updates
-            self.conn.execute_batch(
-                "DROP TRIGGER IF EXISTS search_content_ai;
-                 DROP TRIGGER IF EXISTS search_content_ad;
-                 DROP TRIGGER IF EXISTS search_content_au;",
-            )?;
-
-            // Step 2: Delete + insert content rows (no FTS overhead)
-            let now = chrono::Utc::now().to_rfc3339();
-            let mut total_inserted = 0;
-
-            for (index, (session_id, rows)) in session_rows.iter().enumerate() {
-                tracepilot_core::parsing::snapshot::check_cancelled(is_cancelled)?;
-                ensure_same_source(&self.conn, session_id.as_str(), source)?;
-                // Delete existing content for this session
-                self.conn.execute(
-                    "DELETE FROM search_content WHERE session_id = ?1",
-                    [session_id.as_str()],
-                )?;
-
-                let non_empty: Vec<&SearchContentRow> =
-                    rows.iter().filter(|r| is_searchable(r)).collect();
-                for chunk in non_empty.chunks(256) {
-                    tracepilot_core::parsing::snapshot::check_cancelled(is_cancelled)?;
-                    batched_insert(
-                        &self.conn,
-                        "INSERT INTO search_content \
-                        (session_id, content_type, turn_number, event_index, \
-                         timestamp_unix, tool_name, content, metadata_json) VALUES",
-                        8,
-                        chunk,
-                        |row, params| {
-                            params.push(&row.session_id);
-                            params.push(&row.content_type as &dyn rusqlite::ToSql);
-                            params.push(&row.turn_number);
-                            params.push(&row.event_index);
-                            params.push(&row.timestamp_unix);
-                            params.push(&row.tool_name);
-                            params.push(&row.content);
-                            params.push(&row.metadata_json);
-                        },
-                    )?;
-                }
-                total_inserted += non_empty.len();
-
-                // Mark session as indexed
-                self.conn.execute(
-                    "UPDATE sessions SET search_indexed_at = ?1, search_extractor_version = ?2,
-                        search_source_fingerprint = ?4 WHERE id = ?3",
-                    params![
-                        now,
-                        extractor_version(source),
-                        session_id.as_str(),
-                        fingerprints.get(index)
-                    ],
-                )?;
-            }
-
-            tracepilot_core::parsing::snapshot::check_cancelled(is_cancelled)?;
-            // Step 3: Rebuild FTS index in a single pass
-            self.conn
-                .execute_batch("INSERT INTO search_fts(search_fts) VALUES('rebuild');")?;
-
-            // Step 4: Recreate triggers
-            self.conn.execute_batch(
-                "CREATE TRIGGER search_content_ai AFTER INSERT ON search_content BEGIN
-                    INSERT INTO search_fts(rowid, content) VALUES (new.id, new.content);
-                 END;
-                 CREATE TRIGGER search_content_ad AFTER DELETE ON search_content BEGIN
-                    INSERT INTO search_fts(search_fts, rowid, content)
-                        VALUES ('delete', old.id, old.content);
-                 END;
-                 CREATE TRIGGER search_content_au AFTER UPDATE ON search_content BEGIN
-                    INSERT INTO search_fts(search_fts, rowid, content)
-                        VALUES ('delete', old.id, old.content);
-                    INSERT INTO search_fts(rowid, content) VALUES (new.id, new.content);
-                 END;",
-            )?;
-
-            Ok(total_inserted)
-        })();
-
-        // Helper: restore FTS triggers (idempotent via IF NOT EXISTS).
-        // Trigger recreation is best-effort: if it fails, the next writer call will
-        // also fail and surface the root cause loudly via `?` propagation.
-        let restore_triggers = |conn: &rusqlite::Connection| {
-            if let Err(e) = conn.execute_batch(
-                "CREATE TRIGGER IF NOT EXISTS search_content_ai AFTER INSERT ON search_content BEGIN
-                    INSERT INTO search_fts(rowid, content) VALUES (new.id, new.content);
-                 END;
-                 CREATE TRIGGER IF NOT EXISTS search_content_ad AFTER DELETE ON search_content BEGIN
-                    INSERT INTO search_fts(search_fts, rowid, content)
-                        VALUES ('delete', old.id, old.content);
-                 END;
-                 CREATE TRIGGER IF NOT EXISTS search_content_au AFTER UPDATE ON search_content BEGIN
-                    INSERT INTO search_fts(search_fts, rowid, content)
-                        VALUES ('delete', old.id, old.content);
-                    INSERT INTO search_fts(rowid, content) VALUES (new.id, new.content);
-                 END;",
-            ) {
-                tracing::warn!(error = %e, "Failed to restore FTS triggers after bulk write rollback");
-            }
-        };
-
-        match result {
-            Ok(count) => {
-                // COMMIT can fail (SQLITE_BUSY, SQLITE_FULL, SQLITE_IOERR).
-                // If it does, ROLLBACK and restore triggers before returning the error —
-                // otherwise the dangling transaction would silently eat any fallback writes.
-                if let Err(commit_err) = self.conn.execute_batch("COMMIT") {
-                    if let Err(rb_err) = self.conn.execute_batch("ROLLBACK") {
-                        tracing::warn!(error = %rb_err, "ROLLBACK after failed COMMIT failed");
-                    }
-                    restore_triggers(&self.conn);
-                    return Err(commit_err.into());
-                }
-                tracing::debug!(
-                    inserted = count,
-                    sessions = session_rows.len(),
-                    elapsed_ms = total_start.elapsed().as_millis(),
-                    "Bulk search content write complete"
-                );
-                Ok(count)
-            }
-            Err(e) => {
-                if let Err(rb_err) = self.conn.execute_batch("ROLLBACK") {
-                    tracing::warn!(error = %rb_err, "ROLLBACK after bulk write failure failed");
-                }
-                restore_triggers(&self.conn);
-                Err(e)
-            }
-        }
     }
 }

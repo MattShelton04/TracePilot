@@ -43,10 +43,10 @@ impl IndexDb {
         }
         drop(stored);
         if let Some(id) = first_changed {
-            self.conn.execute(
-                "DELETE FROM search_content WHERE session_id = ?1 AND id >= ?2",
-                rusqlite::params![session_id.as_str(), id],
-            )?;
+            let mut del = self
+                .conn
+                .prepare_cached("DELETE FROM search_content WHERE session_id = ?1 AND id >= ?2")?;
+            del.execute(rusqlite::params![session_id.as_str(), id])?;
         }
         Ok(kept)
     }

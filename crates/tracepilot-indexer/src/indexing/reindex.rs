@@ -201,20 +201,62 @@ fn reindex_sources(
         tracker.emit(&mut on_progress, None);
     }
 
+    let stored_map = if incremental {
+        Some(db.load_session_staleness_map()?)
+    } else {
+        None
+    };
     let (mut indexed, mut skipped) = (0, 0);
     for pass in &passes {
         let source = pass.provider.source();
         tracker.begin_source(source, pass.sessions.len());
-        let mut stale = Vec::new();
-        for session in &pass.sessions {
-            if !incremental || db.session_is_stale(pass.provider.as_ref(), session) {
-                stale.push(session);
-            } else {
-                skipped += 1;
-                tracker.increment();
-                tracker.emit_if_ready(&mut on_progress, None);
+        let stale: Vec<&SessionLocator> = match &stored_map {
+            None => pass.sessions.iter().collect(),
+            Some(stored_map) => {
+                let request_sessions = if source == SessionSource::ClaudeCode {
+                    db.load_request_record_sessions()?
+                } else {
+                    HashSet::new()
+                };
+                let min_version = index_db::IndexDb::session_analytics_version(source);
+                let provider = pass.provider.as_ref();
+                let check_one = |session: &SessionLocator| -> bool {
+                    let Some((Some(stored_fp), version)) = stored_map.get(session.id.as_str())
+                    else {
+                        return true;
+                    };
+                    if *version < min_version {
+                        return true;
+                    }
+                    if source == SessionSource::ClaudeCode
+                        && request_sessions.contains(session.id.as_str())
+                    {
+                        return true;
+                    }
+                    provider
+                        .fingerprint(session)
+                        .and_then(|fp| provider.stored_fingerprint(&fp))
+                        .map_or(true, |current| stored_fp != &current)
+                };
+                let flags: Vec<bool> = if pass.sessions.len() >= 16 {
+                    use rayon::prelude::*;
+                    pass.sessions.par_iter().map(check_one).collect()
+                } else {
+                    pass.sessions.iter().map(check_one).collect()
+                };
+                let mut out = Vec::new();
+                for (session, is_stale) in pass.sessions.iter().zip(flags) {
+                    if is_stale {
+                        out.push(session);
+                    } else {
+                        skipped += 1;
+                        tracker.increment();
+                        tracker.emit_if_ready(&mut on_progress, None);
+                    }
+                }
+                out
             }
-        }
+        };
         match index_batches(
             &db,
             scope,

@@ -15,25 +15,6 @@ use crate::indexing::progress::{SearchIndexingProgress, SourceProgress};
 use crate::indexing::scope::IndexScope;
 use crate::indexing::search_prepare;
 
-/// Minimum session count for amortizing a shared search-write transaction.
-const BULK_MIN_SESSIONS: usize = 10;
-
-/// Choose between the bulk path (drop triggers → insert → rebuild FTS) and
-/// per-session upserts (FTS maintained by triggers).
-///
-/// The bulk path rebuilds the *entire* FTS index, so its cost scales with the
-/// whole index rather than with the changed rows. Measured on a 590-session /
-/// 605k-row index: triggers sustain ~18k rows/s while the bulk rebuild runs at
-/// ~108k rows of *total* index per second, so bulk only wins once the new rows
-/// exceed roughly a sixth of the index. 10 small changed sessions took 5.8 s
-/// in bulk mode versus 0.18 s via triggers; 30 very large ones (~40% of the
-/// rows) remained faster in bulk mode. Bulk also covers the first index,
-/// rebuilds and extractor upgrades, where `existing_rows` is 0 or the new rows
-/// replace most of the index.
-fn use_bulk_write(stale_sessions: usize, new_rows: usize, existing_rows: usize) -> bool {
-    stale_sessions >= BULK_MIN_SESSIONS && new_rows.saturating_mul(5) >= existing_rows
-}
-
 /// Index search content for the Copilot sessions under `session_state_dir`
 /// (Phase 2 — background). Returns (indexed_count, skipped_count).
 pub fn reindex_search_content(
@@ -89,20 +70,53 @@ pub fn reindex_search_content_covered(
         "Phase 2: starting search content indexing"
     );
 
-    // Step 1: Collect sessions needing search reindex (sequential DB reads)
+    // Step 1: Collect sessions needing search reindex (1 SQL query +
+    // parallel filesystem fingerprinting).
+    let stored_map = db.load_search_staleness_map()?;
     let mut to_index = Vec::with_capacity(passes.len());
     let mut skipped = 0;
     for pass in &passes {
+        if is_cancelled() {
+            tracing::info!(skipped, "Search indexing cancelled during staleness check");
+            return Ok(PassCoverage::incomplete(0, skipped));
+        }
+        let source = pass.provider.source();
+        let min_version = index_db::IndexDb::search_extractor_version(source);
+        let provider = pass.provider.as_ref();
+        let check_one = |session: &SessionLocator| -> bool {
+            let stored = stored_map.get(session.id.as_str());
+            if let Some((fp, version)) = stored
+                && (fp.is_none() || *version < min_version)
+            {
+                return true;
+            }
+            let Ok(current) = provider
+                .fingerprint(session)
+                .and_then(|fp| provider.stored_search_fingerprint(&fp))
+            else {
+                return true;
+            };
+            stored.is_some_and(|(fp, _)| fp.as_deref() != Some(current.as_str()))
+        };
+
         let mut stale = Vec::new();
-        for session in &pass.sessions {
+        for chunk in pass.sessions.chunks(64) {
             if is_cancelled() {
                 tracing::info!(skipped, "Search indexing cancelled during staleness check");
                 return Ok(PassCoverage::incomplete(0, skipped));
             }
-            if db.search_is_stale(pass.provider.as_ref(), session) {
-                stale.push(session);
+            let decisions: Vec<bool> = if chunk.len() >= 16 {
+                use rayon::prelude::*;
+                chunk.par_iter().map(check_one).collect()
             } else {
-                skipped += 1;
+                chunk.iter().map(check_one).collect()
+            };
+            for (session, is_stale) in chunk.iter().zip(decisions) {
+                if is_stale {
+                    stale.push(session);
+                } else {
+                    skipped += 1;
+                }
             }
         }
         to_index.push(stale);
@@ -223,7 +237,15 @@ fn index_source(
     Ok((indexed, is_cancelled()))
 }
 
-/// Write one prepared batch, choosing the bulk or the per-session path.
+/// Minimum session count (or row count for multi-session batches of large
+/// transcripts capped by `MAX_SOURCE_BYTES`) for coalescing a shared
+/// search-write transaction. Tiny batches commit per session so cancellation
+/// preserves earlier commits and releases SQLite/FTS write state.
+const BATCH_COALESCE_MIN_SESSIONS: usize = 10;
+const BATCH_COALESCE_MIN_ROWS: usize = 2_000;
+
+/// Write one prepared batch using batch-scoped FTS5 sync (O(batch) sequential
+/// rowid insert without rebuilding existing FTS rows across batches).
 fn write_batch(
     db: &index_db::IndexDb,
     source: SessionSource,
@@ -231,18 +253,10 @@ fn write_batch(
     fingerprints: &[String],
     stop: &impl Fn() -> bool,
 ) -> Result<usize> {
-    let new_rows = prepared.iter().map(|(_, rows)| rows.len()).sum();
-    let existing_rows = db.search_content_row_count()?;
-    if use_bulk_write(prepared.len(), new_rows, existing_rows) {
-        match db.bulk_write_search_snapshots(source, prepared, fingerprints, stop) {
-            Ok(_) => return Ok(prepared.len()),
-            Err(_) if stop() => return Ok(0),
-            Err(error) => {
-                tracing::warn!(error = %error, "Bulk search write failed; retrying individually");
-            }
-        }
-    }
-    if prepared.len() >= BULK_MIN_SESSIONS {
+    let total_rows: usize = prepared.iter().map(|(_, rows)| rows.len()).sum();
+    if prepared.len() >= BATCH_COALESCE_MIN_SESSIONS
+        || (prepared.len() > 1 && total_rows >= BATCH_COALESCE_MIN_ROWS)
+    {
         return Ok(
             match db.upsert_search_snapshots(source, prepared, fingerprints, stop) {
                 Ok(count) => count,
@@ -254,8 +268,6 @@ fn write_batch(
             },
         );
     }
-    // A few large sessions do not amortize transaction coalescing:
-    // release SQLite/FTS write state between their individual commits.
     let mut indexed = 0;
     for ((session_id, rows), fingerprint) in prepared.iter().zip(fingerprints) {
         if stop() {
@@ -317,23 +329,4 @@ pub fn rebuild_search_content_covered(
     }
 
     result
-}
-
-#[cfg(test)]
-mod tests {
-    use super::use_bulk_write;
-
-    #[test]
-    fn bulk_write_only_when_new_rows_are_a_large_share_of_the_index() {
-        // First index / rebuild: nothing (or little) to keep.
-        assert!(use_bulk_write(590, 605_000, 0));
-        assert!(use_bulk_write(10, 5_000, 0));
-        // Routine incremental passes on a large index use triggers.
-        assert!(!use_bulk_write(10, 1_200, 605_000));
-        assert!(!use_bulk_write(40, 4_000, 605_000));
-        // Many very large sessions: bulk rebuild is cheaper.
-        assert!(use_bulk_write(30, 250_000, 605_000));
-        // Fewer than the minimum session count never bulk-rebuilds.
-        assert!(!use_bulk_write(9, 100_000, 0));
-    }
 }

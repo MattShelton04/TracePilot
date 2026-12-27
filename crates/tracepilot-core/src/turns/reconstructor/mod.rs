@@ -19,6 +19,7 @@ use super::postprocess::{
 mod agent_control;
 mod agent_messages;
 mod background_shells;
+mod index_tracker;
 mod messages;
 mod ownership;
 mod session_events;
@@ -29,6 +30,7 @@ mod tool_exec;
 #[cfg(test)]
 mod tests;
 
+pub use index_tracker::TurnIndexTracker;
 pub(crate) use state::new_turn;
 
 /// Encapsulated state machine for reconstructing conversation turns from events.

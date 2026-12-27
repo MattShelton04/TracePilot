@@ -61,7 +61,7 @@ use crate::parsing::events::TypedEvent;
 // Re-export public items
 pub use args_summary::{compute_args_summary, tool_call_args_summary};
 pub use ipc::prepare_turns_for_ipc;
-pub use reconstructor::TurnReconstructor;
+pub use reconstructor::{TurnIndexTracker, TurnReconstructor};
 
 /// `system.message` `name` of a slash command's printed output (Claude Code
 /// `<local-command-stdout>` / `-stderr>`), as opposed to a prompt or skill
