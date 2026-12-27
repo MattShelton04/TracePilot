@@ -127,6 +127,33 @@ impl Scope {
     }
 
     fn update(&mut self, event: &TypedEvent) {
+        let ctx = match &event.typed_data {
+            crate::parsing::events::TypedEventData::SessionStart(d) => d.context.as_ref(),
+            crate::parsing::events::TypedEventData::SessionResume(d) => d.context.as_ref(),
+            crate::parsing::events::TypedEventData::ContextChanged(c) => Some(c),
+            _ => None,
+        };
+        if let Some(ctx) = ctx {
+            for root in [ctx.cwd.as_deref(), ctx.git_root.as_deref()]
+                .into_iter()
+                .flatten()
+            {
+                let root = normalize_path(root);
+                if !root.is_empty() && !self.roots.contains(&root) {
+                    self.roots.push(root);
+                }
+            }
+            let Some(slug) = ctx.repository.as_deref() else {
+                return;
+            };
+            self.current = Repo::parse(
+                slug,
+                ctx.repository_host.as_deref(),
+                ctx.host_type.as_deref(),
+                &self.known,
+            );
+            return;
+        }
         let data = &event.raw.data;
         let context = data
             .get("context")
@@ -193,6 +220,13 @@ fn is_context(event_type: &str) -> bool {
     )
 }
 
+fn pr_link_data(event: &TypedEvent) -> &Value {
+    match &event.typed_data {
+        crate::parsing::events::TypedEventData::Other(v) if !v.is_null() => v,
+        _ => &event.raw.data,
+    }
+}
+
 /// Find the pull requests a session is linked to.
 pub fn extract_pull_requests(
     events: &[TypedEvent],
@@ -201,28 +235,58 @@ pub fn extract_pull_requests(
     let mut hosts = Hosts::default();
     let mut known: Vec<Repo> = Vec::new();
     for event in events {
-        let data = &event.raw.data;
-        if is_context(&event.raw.event_type) {
-            let context = data
-                .get("context")
-                .filter(|c| c.is_object())
-                .unwrap_or(data);
-            if let Some(host) = context.get("repositoryHost").and_then(Value::as_str) {
-                hosts.add(host);
+        match &event.typed_data {
+            crate::parsing::events::TypedEventData::SessionStart(d) => {
+                if let Some(host) = d
+                    .context
+                    .as_ref()
+                    .and_then(|c| c.repository_host.as_deref())
+                {
+                    hosts.add(host);
+                }
             }
-        } else if event.raw.event_type == "pr-link"
-            && let Some(url) = data.get("prUrl").and_then(Value::as_str)
-            && let Some(url) = pr_urls(url).next()
-        {
-            // Claude Code wrote it from `gh`'s own output: its host is real.
-            hosts.add(&url.host);
-            if hosts.allows(&url.host) && !known.iter().any(|r| r.same(url.owner, url.repo)) {
-                known.push(Repo {
-                    host: url.host.clone(),
-                    owner: url.owner.to_string(),
-                    repo: url.repo.to_string(),
-                });
+            crate::parsing::events::TypedEventData::SessionResume(d) => {
+                if let Some(host) = d
+                    .context
+                    .as_ref()
+                    .and_then(|c| c.repository_host.as_deref())
+                {
+                    hosts.add(host);
+                }
             }
+            crate::parsing::events::TypedEventData::ContextChanged(c) => {
+                if let Some(host) = c.repository_host.as_deref() {
+                    hosts.add(host);
+                }
+            }
+            _ if is_context(&event.raw.event_type) => {
+                let data = &event.raw.data;
+                let context = data
+                    .get("context")
+                    .filter(|c| c.is_object())
+                    .unwrap_or(data);
+                if let Some(host) = context.get("repositoryHost").and_then(Value::as_str) {
+                    hosts.add(host);
+                }
+            }
+            _ if event.raw.event_type == "pr-link" => {
+                let data = pr_link_data(event);
+                if let Some(url) = data.get("prUrl").and_then(Value::as_str)
+                    && let Some(url) = pr_urls(url).next()
+                {
+                    // Claude Code wrote it from `gh`'s own output: its host is real.
+                    hosts.add(&url.host);
+                    if hosts.allows(&url.host) && !known.iter().any(|r| r.same(url.owner, url.repo))
+                    {
+                        known.push(Repo {
+                            host: url.host.clone(),
+                            owner: url.owner.to_string(),
+                            repo: url.repo.to_string(),
+                        });
+                    }
+                }
+            }
+            _ => {}
         }
     }
     let fallback = hint
@@ -246,7 +310,10 @@ pub fn extract_pull_requests(
                 if !is_user_prompt(event) {
                     continue;
                 }
-                let content = event.raw.data.get("content").and_then(Value::as_str);
+                let content = match &event.typed_data {
+                    crate::parsing::events::TypedEventData::UserMessage(d) => d.content.as_deref(),
+                    _ => event.raw.data.get("content").and_then(Value::as_str),
+                };
                 for part in content.into_iter().flat_map(bounded) {
                     for url in pr_urls(part) {
                         if let Some(key) = scope.url_key(&url) {
@@ -263,7 +330,7 @@ pub fn extract_pull_requests(
                 }
             }
             "pr-link" => {
-                if let Some(key) = pr_link_key(&event.raw.data, &scope) {
+                if let Some(key) = pr_link_key(pr_link_data(event), &scope) {
                     out.add(Hit::new(key, None, PullRequestEvidence::PrLink, index, at));
                 }
             }
@@ -292,13 +359,19 @@ pub fn extract_pull_requests(
 /// recorded) is the user or a slash command they ran. System, skill,
 /// subagent and local command-output messages are not prompts.
 fn is_user_prompt(event: &TypedEvent) -> bool {
-    event.raw.agent_id.is_none()
-        && match event.raw.data.get("source") {
-            None | Some(Value::Null) => true,
-            Some(source) => source.as_str().is_some_and(|source| {
-                source == "user" || (source.starts_with("command-") && source != "command-local")
-            }),
+    if event.raw.agent_id.is_some() {
+        return false;
+    }
+    let source = match &event.typed_data {
+        crate::parsing::events::TypedEventData::UserMessage(d) => d.source.as_deref(),
+        _ => event.raw.data.get("source").and_then(Value::as_str),
+    };
+    match source {
+        None => true,
+        Some(source) => {
+            source == "user" || (source.starts_with("command-") && source != "command-local")
         }
+    }
 }
 
 /// Claude Code's `pr-link`: `prUrl` when it is a valid address, else

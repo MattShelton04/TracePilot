@@ -3,7 +3,7 @@ use std::path::Path;
 use crate::error::{Result, TracePilotError};
 use crate::parsing::snapshot::{FileFingerprint, check_cancelled, ensure_unchanged};
 
-use super::{ParsedEvents, parse_typed_events_cancellable};
+use super::{ParsedEvents, parse_typed_events_compact_cancellable};
 
 /// Only constructed after a whole-file parse and a stable source check.
 pub struct EventSnapshot {
@@ -28,7 +28,7 @@ pub fn load_event_snapshot(path: &Path, is_cancelled: &impl Fn() -> bool) -> Res
     check_cancelled(is_cancelled)?;
     let fingerprint = FileFingerprint::read(path)?;
     let parsed = if fingerprint.is_some() {
-        let parsed = parse_typed_events_cancellable(path, is_cancelled)?;
+        let parsed = parse_typed_events_compact_cancellable(path, is_cancelled)?;
         if parsed.events.is_empty() && parsed.diagnostics.malformed_lines > 0 {
             return Err(TracePilotError::ParseError {
                 context: format!("No readable event in {}", path.display()),

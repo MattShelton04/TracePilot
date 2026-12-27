@@ -17,15 +17,14 @@ use super::reader::Line;
 use super::records::Rec;
 use super::subagents::ChildStream;
 use super::translate_agents::{AgentTotals, Terminal};
+use super::translate_finish::FinishedTranslation;
 use super::usage::{CallTable, CostSnapshot};
 use super::{
     ClaudeDiagnostics, ClaudeParse, NativePosition, branch, drift, request_records, subagents,
 };
 use crate::error::Result;
-use crate::models::event_types::SessionEventType;
-use crate::parsing::events::{RawEvent, TypedEvent, TypedEventData, typed_data_from_raw};
+use crate::parsing::events::RawEvent;
 use crate::parsing::snapshot::check_cancelled;
-use crate::provider::{NativeRecord, SessionSource};
 
 /// Stop reasons that end a call for good, so a file ending after one is not live.
 const FINAL_STOPS: &[&str] = &["end_turn", "stop_sequence", "max_tokens", "refusal"];
@@ -124,7 +123,26 @@ pub(super) fn translate(
     is_cancelled: &impl Fn() -> bool,
     diagnostics: ClaudeDiagnostics,
 ) -> Result<ClaudeParse> {
-    let (mut parse, natives) = {
+    translate_inner(main, children, is_cancelled, diagnostics, false)
+}
+
+pub(super) fn translate_compact(
+    main: Vec<Line>,
+    children: Vec<ChildStream>,
+    is_cancelled: &impl Fn() -> bool,
+    diagnostics: ClaudeDiagnostics,
+) -> Result<ClaudeParse> {
+    translate_inner(main, children, is_cancelled, diagnostics, true)
+}
+
+fn translate_inner(
+    main: Vec<Line>,
+    children: Vec<ChildStream>,
+    is_cancelled: &impl Fn() -> bool,
+    diagnostics: ClaudeDiagnostics,
+    compact: bool,
+) -> Result<ClaudeParse> {
+    let finished = {
         let mut t = Translator::new(&children, is_cancelled, diagnostics, &main);
         let mut stream = t.stream(None, None, None, &main);
         t.session_start(&mut stream, &main);
@@ -135,18 +153,12 @@ pub(super) fn translate(
                 t.run_child(index, None, None, None)?;
             }
         }
-        t.finish()
+        t.prepare_finish(compact)
     };
-    // With the lines gone, a record's last event takes it without a copy.
+    // Release the parsed JSONL trees before allocating typed payloads so peak
+    // memory does not hold input Value trees and TypedEventData simultaneously.
     drop((main, children));
-    for (event, record) in parse.events.iter_mut().zip(natives) {
-        event.raw.native = record.map(|record| NativeRecord {
-            source: SessionSource::ClaudeCode,
-            record_type: Rec(&record).native_type(),
-            data: Arc::unwrap_or_clone(record),
-        });
-    }
-    Ok(parse)
+    Ok(finished.build(compact))
 }
 
 impl<'a, F: Fn() -> bool> Translator<'a, F> {
@@ -428,47 +440,24 @@ impl<'a, F: Fn() -> bool> Translator<'a, F> {
         id
     }
 
-    fn finish(mut self) -> (ClaudeParse, Vec<Option<Arc<Value>>>) {
+    fn prepare_finish(mut self, compact: bool) -> FinishedTranslation {
         super::usage::fill_model_calls(&mut self.events, &self.model_calls, &self.calls.calls);
         let (events, positions) = (&self.events, &self.positions);
         let times = &self.request_times;
         super::usage::set_coverage_starts(&mut self.snapshots, events, positions, times);
-        let mut diagnostics = self.diagnostics;
-        let events = self
-            .events
-            .into_iter()
-            .map(|raw| {
-                let event_type = SessionEventType::parse_wire(&raw.event_type);
-                let (typed_data, warning) = typed_data_from_raw(&event_type, &raw.data);
-                let counters = &mut diagnostics.events;
-                counters.total_events += 1;
-                if matches!(typed_data, TypedEventData::Other(_)) {
-                    counters.fallback_events += 1;
-                } else {
-                    counters.typed_events += 1;
-                }
-                if let Some(warning) = &warning {
-                    counters.record_warning(warning);
-                }
-                TypedEvent {
-                    raw,
-                    event_type,
-                    typed_data,
-                }
-            })
-            .collect();
-        // The shared counter is every skipped line, so `has_warnings` sees them.
-        diagnostics.events.malformed_lines =
-            diagnostics.malformed_lines + diagnostics.oversized_lines;
-        let parse = ClaudeParse {
-            events,
+        let native_meta =
+            super::summary::extract_native_meta(&self.events, &self.natives, &self.positions);
+        let natives = if compact { Vec::new() } else { self.natives };
+        FinishedTranslation {
+            events: self.events,
+            natives,
             positions: self.positions,
             calls: self.calls.calls,
             cost_snapshots: self.snapshots,
             request_times: self.request_times,
-            diagnostics,
-        };
-        (parse, self.natives)
+            diagnostics: self.diagnostics,
+            native_meta,
+        }
     }
 }
 
