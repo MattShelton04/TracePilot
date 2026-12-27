@@ -1,7 +1,7 @@
 {
   "schema": 1,
-  "baseSha": "453805ca7c8df48c1de25c521e291355f2b69b2e",
-  "headSha": "e920a0e74975bd1b7918ddd6a8630f14bfdf009b",
+  "baseSha": "7db63d122f7e3461ee36e01afe64e25c86d923ef",
+  "headSha": "b1df8f1b214e472aeb61ab8430bbf510a5ed5087",
   "viewport": {
     "width": 1440,
     "height": 960,
@@ -9,12 +9,12 @@
     "scale": 1
   },
   "summary": {
-    "changed": 1,
-    "unchanged": 136,
+    "changed": 0,
+    "unchanged": 151,
     "subtle": 0,
     "incomplete": 0,
     "baseUnavailable": 0,
-    "total": 137
+    "total": 151
   },
   "views": [
     {
@@ -100,8 +100,8 @@
       "areas": [],
       "sameAreasAs": null,
       "images": {
-        "before": "../../img/d697cd64ad0f407b3e7827014c8698d7068abee8d1815234cb480232bbd40c40.png",
-        "after": "../../img/d697cd64ad0f407b3e7827014c8698d7068abee8d1815234cb480232bbd40c40.png",
+        "before": "../../img/0d402a4d45b4b50ea196ee8c41964dda34eefbe3be5eb421a05015bb3cc4196f.png",
+        "after": "../../img/0d402a4d45b4b50ea196ee8c41964dda34eefbe3be5eb421a05015bb3cc4196f.png",
         "difference": null,
         "closeUps": []
       },
@@ -118,8 +118,8 @@
       "areas": [],
       "sameAreasAs": null,
       "images": {
-        "before": "../../img/d46dff838b376875333e2cbe7f27fd0f2191ddeda8e8ed40bf6cee6118c84d01.png",
-        "after": "../../img/d46dff838b376875333e2cbe7f27fd0f2191ddeda8e8ed40bf6cee6118c84d01.png",
+        "before": "../../img/ee33c8d576e20877236369f3ed800931cee979fff802dfdbb4b8490e5b99ad90.png",
+        "after": "../../img/ee33c8d576e20877236369f3ed800931cee979fff802dfdbb4b8490e5b99ad90.png",
         "difference": null,
         "closeUps": []
       },
@@ -208,8 +208,8 @@
       "areas": [],
       "sameAreasAs": null,
       "images": {
-        "before": "../../img/0a89baafa3b1c91889c07cc99ec8da1c7c07fa8115801121ecc10acf26c83e00.png",
-        "after": "../../img/0a89baafa3b1c91889c07cc99ec8da1c7c07fa8115801121ecc10acf26c83e00.png",
+        "before": "../../img/09a516b6599d2298a46e1430ddbe076a57134c4f755b4b65610920d075e74550.png",
+        "after": "../../img/09a516b6599d2298a46e1430ddbe076a57134c4f755b4b65610920d075e74550.png",
         "difference": null,
         "closeUps": []
       },
@@ -280,8 +280,8 @@
       "areas": [],
       "sameAreasAs": null,
       "images": {
-        "before": "../../img/61c32111c545575e3a44fbfca34a33ae846e4303966c46ad59d0c72d58394a94.png",
-        "after": "../../img/61c32111c545575e3a44fbfca34a33ae846e4303966c46ad59d0c72d58394a94.png",
+        "before": "../../img/8a91b667f938826726f2c45270c9a0e0cc9358050d9dd9c1125f388cf5943f86.png",
+        "after": "../../img/8a91b667f938826726f2c45270c9a0e0cc9358050d9dd9c1125f388cf5943f86.png",
         "difference": null,
         "closeUps": []
       },
@@ -316,8 +316,8 @@
       "areas": [],
       "sameAreasAs": null,
       "images": {
-        "before": "../../img/91f2715c860ebeda4604a017e5dce7f8c6b8819f145f50f7cbc7519f929cf75a.png",
-        "after": "../../img/91f2715c860ebeda4604a017e5dce7f8c6b8819f145f50f7cbc7519f929cf75a.png",
+        "before": "../../img/d8a2aae1297041371956e409705d78f2db4c32e4eab7b9b6cdca64db90fedaa5.png",
+        "after": "../../img/d8a2aae1297041371956e409705d78f2db4c32e4eab7b9b6cdca64db90fedaa5.png",
         "difference": null,
         "closeUps": []
       },
@@ -334,8 +334,8 @@
       "areas": [],
       "sameAreasAs": null,
       "images": {
-        "before": "../../img/6cc82e4c5bdebcd4a46144ffc7056493d7af3bd86353336596220572feb0c45a.png",
-        "after": "../../img/6cc82e4c5bdebcd4a46144ffc7056493d7af3bd86353336596220572feb0c45a.png",
+        "before": "../../img/fad6a271fefb2dd1a4c9c25e04c187bb78f0bcb49bf1dd8699b43caefc144374.png",
+        "after": "../../img/fad6a271fefb2dd1a4c9c25e04c187bb78f0bcb49bf1dd8699b43caefc144374.png",
         "difference": null,
         "closeUps": []
       },
@@ -496,8 +496,8 @@
       "areas": [],
       "sameAreasAs": null,
       "images": {
-        "before": "../../img/ca7f8c20cca44cda5ee8c99d339c59bee8aed6dfdf47df38c0107a6e81f79a12.png",
-        "after": "../../img/ca7f8c20cca44cda5ee8c99d339c59bee8aed6dfdf47df38c0107a6e81f79a12.png",
+        "before": "../../img/68b0628af182d191c787ca578615e2332869fb8a125475b7c4eb2f4aba83879f.png",
+        "after": "../../img/68b0628af182d191c787ca578615e2332869fb8a125475b7c4eb2f4aba83879f.png",
         "difference": null,
         "closeUps": []
       },
@@ -748,8 +748,8 @@
       "areas": [],
       "sameAreasAs": null,
       "images": {
-        "before": "../../img/3bd1119ade300ca82bd5a9d438325a9082d36ee373061d8f3351593d64e29151.png",
-        "after": "../../img/3bd1119ade300ca82bd5a9d438325a9082d36ee373061d8f3351593d64e29151.png",
+        "before": "../../img/ac34b681c083daacd7837ff4a971dc3d2b270b172ae7cb2edac318fb3334ca9e.png",
+        "after": "../../img/ac34b681c083daacd7837ff4a971dc3d2b270b172ae7cb2edac318fb3334ca9e.png",
         "difference": null,
         "closeUps": []
       },
@@ -1224,6 +1224,24 @@
       "limitations": []
     },
     {
+      "id": "rich-tool-github-mcp-json",
+      "group": "rich-tools",
+      "route": "/session/72510000-0000-4000-8000-000000000001/conversation",
+      "state": "Synthetic github-mcp-server-list_issues · complete result · plain JSON fallback (no registered renderer)",
+      "change": "unchanged",
+      "changedPixels": 0,
+      "percent": 0,
+      "areas": [],
+      "sameAreasAs": null,
+      "images": {
+        "before": "../../img/71d5475fd727d11bd22e096246152ae373c58dc598895551ae90100c0e431442.png",
+        "after": "../../img/71d5475fd727d11bd22e096246152ae373c58dc598895551ae90100c0e431442.png",
+        "difference": null,
+        "closeUps": []
+      },
+      "limitations": []
+    },
+    {
       "id": "rich-tool-shell-error",
       "group": "rich-tools",
       "route": "/session/72510000-0000-4000-8000-000000000001/conversation",
@@ -1332,6 +1350,96 @@
       "limitations": []
     },
     {
+      "id": "rich-tool-update-plan-pending",
+      "group": "rich-tools",
+      "route": "/session/72510000-0000-4000-8000-000000000001/conversation",
+      "state": "Synthetic mcp__ccd_turn__update_plan · pending arguments",
+      "change": "unchanged",
+      "changedPixels": 0,
+      "percent": 0,
+      "areas": [],
+      "sameAreasAs": null,
+      "images": {
+        "before": "../../img/915069dca7b11b5da058f2d7e75f5e3819f3396dc305dc55d8f9a2bbbcfb1055.png",
+        "after": "../../img/915069dca7b11b5da058f2d7e75f5e3819f3396dc305dc55d8f9a2bbbcfb1055.png",
+        "difference": null,
+        "closeUps": []
+      },
+      "limitations": []
+    },
+    {
+      "id": "rich-tool-wrap-up-pending",
+      "group": "rich-tools",
+      "route": "/session/72510000-0000-4000-8000-000000000001/conversation",
+      "state": "Synthetic mcp__ccd_turn__wrap_up · pending arguments",
+      "change": "unchanged",
+      "changedPixels": 0,
+      "percent": 0,
+      "areas": [],
+      "sameAreasAs": null,
+      "images": {
+        "before": "../../img/50a524221e9b4005fd340265c6b614ad63cf15ca24c1b0954e515597915a87c2.png",
+        "after": "../../img/50a524221e9b4005fd340265c6b614ad63cf15ca24c1b0954e515597915a87c2.png",
+        "difference": null,
+        "closeUps": []
+      },
+      "limitations": []
+    },
+    {
+      "id": "rich-tool-todo-write-pending",
+      "group": "rich-tools",
+      "route": "/session/72510000-0000-4000-8000-000000000001/conversation",
+      "state": "Synthetic TodoWrite · pending arguments",
+      "change": "unchanged",
+      "changedPixels": 0,
+      "percent": 0,
+      "areas": [],
+      "sameAreasAs": null,
+      "images": {
+        "before": "../../img/562bcbb96f9429ad39548b31908d4da4886479d14d81006e4046130dc54eafa7.png",
+        "after": "../../img/562bcbb96f9429ad39548b31908d4da4886479d14d81006e4046130dc54eafa7.png",
+        "difference": null,
+        "closeUps": []
+      },
+      "limitations": []
+    },
+    {
+      "id": "rich-tool-task-create-pending",
+      "group": "rich-tools",
+      "route": "/session/72510000-0000-4000-8000-000000000001/conversation",
+      "state": "Synthetic TaskCreate · pending arguments",
+      "change": "unchanged",
+      "changedPixels": 0,
+      "percent": 0,
+      "areas": [],
+      "sameAreasAs": null,
+      "images": {
+        "before": "../../img/df76ed896dc431adbb9a507ecade95ce1f82e2a114667e53f98708124503fa59.png",
+        "after": "../../img/df76ed896dc431adbb9a507ecade95ce1f82e2a114667e53f98708124503fa59.png",
+        "difference": null,
+        "closeUps": []
+      },
+      "limitations": []
+    },
+    {
+      "id": "rich-tool-task-update-pending",
+      "group": "rich-tools",
+      "route": "/session/72510000-0000-4000-8000-000000000001/conversation",
+      "state": "Synthetic TaskUpdate · pending arguments",
+      "change": "unchanged",
+      "changedPixels": 0,
+      "percent": 0,
+      "areas": [],
+      "sameAreasAs": null,
+      "images": {
+        "before": "../../img/24d05ab50a360d178cd0684b48d42f8340e21c9bc24e435c01df201e16924cab.png",
+        "after": "../../img/24d05ab50a360d178cd0684b48d42f8340e21c9bc24e435c01df201e16924cab.png",
+        "difference": null,
+        "closeUps": []
+      },
+      "limitations": []
+    },
+    {
       "id": "rich-tool-edit-deletion",
       "group": "rich-tools",
       "route": "/session/72510000-0000-4000-8000-000000000001/conversation",
@@ -1390,35 +1498,16 @@
       "group": "rich-tools",
       "route": "/session/72510000-0000-4000-8000-000000000001/conversation",
       "state": "Synthetic view · fetched source · first page",
-      "change": "changed",
-      "changedPixels": 4385,
-      "percent": 0.3172019675925926,
-      "areas": [
-        {
-          "x": 1312,
-          "y": 884,
-          "width": 100,
-          "height": 64,
-          "pixels": 4385
-        }
-      ],
+      "change": "unchanged",
+      "changedPixels": 0,
+      "percent": 0,
+      "areas": [],
       "sameAreasAs": null,
       "images": {
-        "before": "../../img/e06740d4dca786135155c805f8e404486249b98774db2ca218fe3c7708222de8.png",
+        "before": "../../img/bc57db356c82fee870907053afd800d8ea4630ae756e09e0df6384412fd1b33c.png",
         "after": "../../img/bc57db356c82fee870907053afd800d8ea4630ae756e09e0df6384412fd1b33c.png",
-        "difference": "../../img/6228e92e15c980038bad2cdfa8663d10129e7bb5ae9739f6178aef244d24a5ef.png",
-        "closeUps": [
-          {
-            "rect": {
-              "x": 960,
-              "y": 760,
-              "width": 480,
-              "height": 200
-            },
-            "before": "../../img/2a1f4266065288848d33673f8cc150e2ceb0a940854f3181c89e6fca4ae8f0f0.png",
-            "after": "../../img/c6a60074d82333fabbf001416410e2ceb48b04e7aef31059dbfc6857f42d1da6.png"
-          }
-        ]
+        "difference": null,
+        "closeUps": []
       },
       "limitations": []
     },
@@ -2125,6 +2214,42 @@
       "limitations": []
     },
     {
+      "id": "rich-tool-github-mcp-json-preview",
+      "group": "rich-tools",
+      "route": "/session/72510000-0000-4000-8000-000000000001/conversation",
+      "state": "Synthetic github-mcp-server-list_issues · JSON result · 1024-byte preview stays plain text · plain JSON fallback (no registered renderer)",
+      "change": "unchanged",
+      "changedPixels": 0,
+      "percent": 0,
+      "areas": [],
+      "sameAreasAs": null,
+      "images": {
+        "before": "../../img/2aba65dc2a51b768afd3ec3894c829be62909565866a412c452c0a127d3a2c41.png",
+        "after": "../../img/2aba65dc2a51b768afd3ec3894c829be62909565866a412c452c0a127d3a2c41.png",
+        "difference": null,
+        "closeUps": []
+      },
+      "limitations": []
+    },
+    {
+      "id": "rich-tool-github-mcp-json-full",
+      "group": "rich-tools",
+      "route": "/session/72510000-0000-4000-8000-000000000001/conversation",
+      "state": "Synthetic github-mcp-server-list_issues · JSON result · fetched and pretty-printed · plain JSON fallback (no registered renderer)",
+      "change": "unchanged",
+      "changedPixels": 0,
+      "percent": 0,
+      "areas": [],
+      "sameAreasAs": null,
+      "images": {
+        "before": "../../img/9956c025a2103c126a3d44802cd72223f723ed61dc3023db7e082a13f926853f.png",
+        "after": "../../img/9956c025a2103c126a3d44802cd72223f723ed61dc3023db7e082a13f926853f.png",
+        "difference": null,
+        "closeUps": []
+      },
+      "limitations": []
+    },
+    {
       "id": "rich-tool-claude-bash",
       "group": "rich-tools",
       "route": "/session/c1a0de00-0000-4000-8000-000000000004/conversation",
@@ -2461,6 +2586,114 @@
       "images": {
         "before": "../../img/df31294764f38b7e14c42c7661d3efe74bb78cd3ec7c258e9f36f13282007ebb.png",
         "after": "../../img/df31294764f38b7e14c42c7661d3efe74bb78cd3ec7c258e9f36f13282007ebb.png",
+        "difference": null,
+        "closeUps": []
+      },
+      "limitations": []
+    },
+    {
+      "id": "rich-tool-claude-update-plan",
+      "group": "rich-tools",
+      "route": "/session/c1a0de00-0000-4000-8000-000000000004/conversation",
+      "state": "Synthetic mcp__ccd_turn__update_plan · complete result",
+      "change": "unchanged",
+      "changedPixels": 0,
+      "percent": 0,
+      "areas": [],
+      "sameAreasAs": null,
+      "images": {
+        "before": "../../img/290199a5368f4407ac1c7dafab3096b328794cead6b45fd684f379cfeea394da.png",
+        "after": "../../img/290199a5368f4407ac1c7dafab3096b328794cead6b45fd684f379cfeea394da.png",
+        "difference": null,
+        "closeUps": []
+      },
+      "limitations": []
+    },
+    {
+      "id": "rich-tool-claude-update-plan-advance",
+      "group": "rich-tools",
+      "route": "/session/c1a0de00-0000-4000-8000-000000000004/conversation",
+      "state": "Synthetic mcp__ccd_turn__update_plan · complete result",
+      "change": "unchanged",
+      "changedPixels": 0,
+      "percent": 0,
+      "areas": [],
+      "sameAreasAs": null,
+      "images": {
+        "before": "../../img/78731085d3ab173900d4ee042b56c7bbc02593461a9f2aa20194bb9d5477a5e3.png",
+        "after": "../../img/78731085d3ab173900d4ee042b56c7bbc02593461a9f2aa20194bb9d5477a5e3.png",
+        "difference": null,
+        "closeUps": []
+      },
+      "limitations": []
+    },
+    {
+      "id": "rich-tool-claude-wrap-up",
+      "group": "rich-tools",
+      "route": "/session/c1a0de00-0000-4000-8000-000000000004/conversation",
+      "state": "Synthetic mcp__ccd_turn__wrap_up · complete result",
+      "change": "unchanged",
+      "changedPixels": 0,
+      "percent": 0,
+      "areas": [],
+      "sameAreasAs": null,
+      "images": {
+        "before": "../../img/a8be2530d9e9c467e0264c8c1168fb9298f74c8ae681ebd43849ac69e3206487.png",
+        "after": "../../img/a8be2530d9e9c467e0264c8c1168fb9298f74c8ae681ebd43849ac69e3206487.png",
+        "difference": null,
+        "closeUps": []
+      },
+      "limitations": []
+    },
+    {
+      "id": "rich-tool-claude-todo-write",
+      "group": "rich-tools",
+      "route": "/session/c1a0de00-0000-4000-8000-000000000004/conversation",
+      "state": "Synthetic TodoWrite · complete result",
+      "change": "unchanged",
+      "changedPixels": 0,
+      "percent": 0,
+      "areas": [],
+      "sameAreasAs": null,
+      "images": {
+        "before": "../../img/847e4d5f41025ebb057f52146545bb36e0c1aa533c63f421690673f8e55d6d87.png",
+        "after": "../../img/847e4d5f41025ebb057f52146545bb36e0c1aa533c63f421690673f8e55d6d87.png",
+        "difference": null,
+        "closeUps": []
+      },
+      "limitations": []
+    },
+    {
+      "id": "rich-tool-claude-task-create",
+      "group": "rich-tools",
+      "route": "/session/c1a0de00-0000-4000-8000-000000000004/conversation",
+      "state": "Synthetic TaskCreate · complete result",
+      "change": "unchanged",
+      "changedPixels": 0,
+      "percent": 0,
+      "areas": [],
+      "sameAreasAs": null,
+      "images": {
+        "before": "../../img/1cfeb81e2bfe17aaf50843a92b744fc5f6b55fc269ff86e71ba131c4808531f9.png",
+        "after": "../../img/1cfeb81e2bfe17aaf50843a92b744fc5f6b55fc269ff86e71ba131c4808531f9.png",
+        "difference": null,
+        "closeUps": []
+      },
+      "limitations": []
+    },
+    {
+      "id": "rich-tool-claude-task-update",
+      "group": "rich-tools",
+      "route": "/session/c1a0de00-0000-4000-8000-000000000004/conversation",
+      "state": "Synthetic TaskUpdate · complete result",
+      "change": "unchanged",
+      "changedPixels": 0,
+      "percent": 0,
+      "areas": [],
+      "sameAreasAs": null,
+      "images": {
+        "before": "../../img/f5d296765c29ed04c92d1abb013a1cbbe26785df3be162c130b30e057d5405b5.png",
+        "after": "../../img/f5d296765c29ed04c92d1abb013a1cbbe26785df3be162c130b30e057d5405b5.png",
         "difference": null,
         "closeUps": []
       },
