@@ -5,11 +5,10 @@
 use crate::Result;
 use rusqlite::{Connection, params_from_iter};
 
-use tracepilot_core::analytics::types::{DayCost, SourceCostEntry};
+use tracepilot_core::analytics::types::SourceCostEntry;
 use tracepilot_core::provider::SessionSource;
 
 use super::super::helpers::*;
-use super::day_bucket::{DayBucketSpec, query_day_bucketed};
 
 /// One entry per source with sessions in the filter, in `SessionSource::ALL`
 /// order. Sessions are the ones with activity in the range; tokens and USD
@@ -57,36 +56,4 @@ pub(super) fn query_cost_by_source(
     }
     entries.sort_by_key(|entry| entry.source);
     Ok(entries)
-}
-
-/// Provider USD per day from per-run segments, bucketed by the day each run
-/// ended like the other per-day charts. Days with no USD figure are absent.
-///
-/// `where_clause` must not carry the session last-activity date guard; the
-/// range applies to each run's `m.end_timestamp` (see `query_analytics`).
-pub(super) fn query_cost_usd_by_day(
-    conn: &Connection,
-    where_clause: &str,
-    bind_values: &[String],
-    from_date: Option<&str>,
-    to_date: Option<&str>,
-) -> Result<Vec<DayCost>> {
-    query_day_bucketed(
-        conn,
-        DayBucketSpec {
-            from_clause: "session_segments m JOIN sessions s ON s.id = m.session_id",
-            aggregate_expr: "SUM(m.cost_usd)",
-            bucket_column: "m.end_timestamp",
-        },
-        &format!("{where_clause} AND m.cost_usd IS NOT NULL"),
-        bind_values,
-        from_date,
-        to_date,
-        |row| {
-            Ok(DayCost {
-                date: row.get(0)?,
-                cost: row.get(1)?,
-            })
-        },
-    )
 }

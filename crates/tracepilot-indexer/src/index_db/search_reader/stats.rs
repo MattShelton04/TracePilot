@@ -12,36 +12,25 @@ use crate::index_db::row_helpers::context_snippet_from_row;
 impl IndexDb {
     /// Number of rows in the search content table.
     pub fn search_content_row_count(&self) -> Result<usize> {
-        let rows: i64 = self
-            .conn
-            .query_row("SELECT COUNT(*) FROM search_content", [], |row| row.get(0))?;
+        let sql = if self.has_search_facets_table() {
+            "SELECT COALESCE(SUM(row_count), 0) FROM session_search_facets"
+        } else {
+            "SELECT COUNT(*) FROM search_content"
+        };
+        let rows: i64 = self.conn.query_row(sql, [], |row| row.get(0))?;
         Ok(usize::try_from(rows).unwrap_or(0))
     }
 
     /// Get statistics about the search index.
     pub fn search_stats(&self) -> Result<SearchStats> {
-        let total_rows: i64 =
-            self.conn
-                .query_row("SELECT COUNT(*) FROM search_content", [], |row| row.get(0))?;
+        let content_type_counts = self.query_content_type_facets()?;
+        let total_rows: i64 = content_type_counts.iter().map(|(_, count)| *count).sum();
 
-        let indexed_sessions: i64 = self.conn.query_row(
-            "SELECT COUNT(*) FROM sessions WHERE search_indexed_at IS NOT NULL",
+        let (total_sessions, indexed_sessions): (i64, i64) = self.conn.query_row(
+            "SELECT COUNT(*), COUNT(search_indexed_at) FROM sessions",
             [],
-            |row| row.get(0),
+            |row| Ok((row.get(0)?, row.get(1)?)),
         )?;
-
-        let total_sessions: i64 =
-            self.conn
-                .query_row("SELECT COUNT(*) FROM sessions", [], |row| row.get(0))?;
-
-        let mut stmt = self.conn.prepare(
-            "SELECT content_type, COUNT(*) FROM search_content GROUP BY content_type ORDER BY COUNT(*) DESC",
-        )?;
-        let rows = stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
-        let mut content_type_counts = Vec::new();
-        for row in rows {
-            content_type_counts.push(row?);
-        }
 
         Ok(SearchStats {
             total_rows,
@@ -74,19 +63,44 @@ impl IndexDb {
     /// large index), and Copilot's use of a tool from comparing its indexed
     /// row count with the rows other sources wrote.
     pub fn search_tool_names(&self) -> Result<Vec<SearchToolName>> {
-        let mut stmt = self.conn.prepare(
-            "SELECT DISTINCT tool_name FROM search_content \
-             WHERE tool_name IS NOT NULL ORDER BY tool_name",
-        )?;
-        let mut names = stmt
-            .query_map([], |row| {
-                Ok(SearchToolName {
-                    name: row.get(0)?,
+        let use_facets = self.has_search_facets_table();
+        let (mut names, total_rows): (Vec<SearchToolName>, Vec<i64>) = if use_facets {
+            let mut stmt = self.conn.prepare(
+                "SELECT tool_name, SUM(row_count) FROM session_search_facets \
+                 WHERE has_tool = 1 GROUP BY tool_name ORDER BY tool_name",
+            )?;
+            let pairs = stmt
+                .query_map([], |row| {
+                    Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
+                })?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            let mut names = Vec::with_capacity(pairs.len());
+            let mut totals = Vec::with_capacity(pairs.len());
+            for (name, total) in pairs {
+                names.push(SearchToolName {
+                    name,
                     native_names: Vec::new(),
                     sources: Vec::new(),
-                })
-            })?
-            .collect::<rusqlite::Result<Vec<_>>>()?;
+                });
+                totals.push(total);
+            }
+            (names, totals)
+        } else {
+            let mut stmt = self.conn.prepare(
+                "SELECT DISTINCT tool_name FROM search_content \
+                 WHERE tool_name IS NOT NULL ORDER BY tool_name",
+            )?;
+            let names = stmt
+                .query_map([], |row| {
+                    Ok(SearchToolName {
+                        name: row.get(0)?,
+                        native_names: Vec::new(),
+                        sources: Vec::new(),
+                    })
+                })?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            (names, Vec::new())
+        };
         let mut other_rows = vec![0_i64; names.len()];
 
         // CROSS JOIN keeps the session-first plan: each non-Copilot session's
@@ -126,19 +140,28 @@ impl IndexDb {
             }
         }
 
-        // Rows other sources did not write are Copilot's; counting one tool's
-        // rows reads only its index entries.
-        let mut count_stmt = self
-            .conn
-            .prepare("SELECT COUNT(*) FROM search_content WHERE tool_name = ?1")?;
-        for (entry, other) in names.iter_mut().zip(other_rows) {
-            if entry.sources.is_empty()
-                || count_stmt.query_row([&entry.name], |row| row.get::<_, i64>(0))? > other
-            {
-                entry.sources.push(SessionSource::Copilot);
+        // Rows other sources did not write are Copilot's.
+        if use_facets {
+            for ((entry, total), other) in names.iter_mut().zip(total_rows).zip(other_rows) {
+                if entry.sources.is_empty() || total > other {
+                    entry.sources.push(SessionSource::Copilot);
+                }
+                entry.sources.sort();
+                entry.native_names.sort();
             }
-            entry.sources.sort();
-            entry.native_names.sort();
+        } else {
+            let mut count_stmt = self
+                .conn
+                .prepare("SELECT COUNT(*) FROM search_content WHERE tool_name = ?1")?;
+            for (entry, other) in names.iter_mut().zip(other_rows) {
+                if entry.sources.is_empty()
+                    || count_stmt.query_row([&entry.name], |row| row.get::<_, i64>(0))? > other
+                {
+                    entry.sources.push(SessionSource::Copilot);
+                }
+                entry.sources.sort();
+                entry.native_names.sort();
+            }
         }
         Ok(names)
     }
@@ -179,33 +202,18 @@ impl IndexDb {
     /// indexing. It can't see an index whose rows hold stale text; use
     /// [`Self::fts_integrity_check`] for that.
     pub fn fts_health(&self) -> Result<FtsHealthInfo> {
-        let total_content_rows: i64 =
-            self.conn
-                .query_row("SELECT COUNT(*) FROM search_content", [], |r| r.get(0))?;
         let fts_index_rows: i64 =
             self.conn
                 .query_row("SELECT COUNT(*) FROM search_fts", [], |r| r.get(0))?;
-        let indexed_sessions: i64 = self.conn.query_row(
-            "SELECT COUNT(*) FROM sessions WHERE search_indexed_at IS NOT NULL",
+        let (total_sessions, indexed_sessions): (i64, i64) = self.conn.query_row(
+            "SELECT COUNT(*), COUNT(search_indexed_at) FROM sessions",
             [],
-            |r| r.get(0),
+            |r| Ok((r.get(0)?, r.get(1)?)),
         )?;
-        let total_sessions: i64 =
-            self.conn
-                .query_row("SELECT COUNT(*) FROM sessions", [], |r| r.get(0))?;
         let pending_sessions = total_sessions - indexed_sessions;
+        let content_types = self.query_content_type_facets()?;
+        let total_content_rows: i64 = content_types.iter().map(|(_, count)| *count).sum();
         let in_sync = total_content_rows == fts_index_rows && pending_sessions == 0;
-        let content_types: Vec<(String, i64)> = {
-            let mut stmt = self.conn.prepare(
-                "SELECT content_type, COUNT(*) FROM search_content GROUP BY content_type ORDER BY COUNT(*) DESC"
-            )?;
-            let rows = stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
-            let mut content_types = Vec::new();
-            for row in rows {
-                content_types.push(row?);
-            }
-            content_types
-        };
         let db_size: i64 = self.conn.query_row(
             "SELECT page_count * page_size FROM pragma_page_count(), pragma_page_size()",
             [],

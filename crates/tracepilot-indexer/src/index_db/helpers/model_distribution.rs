@@ -31,7 +31,7 @@ pub(in crate::index_db) fn query_model_distribution(
     conn: &Connection,
     sql: &str,
     refs: &[&dyn ToSql],
-) -> Result<Vec<ModelDistEntry>> {
+) -> Result<(Vec<ModelDistEntry>, i64, i64)> {
     let mut stmt = conn.prepare(sql)?;
     let rows = stmt.query_map(params_from_iter(refs.iter().copied()), |row| {
         Ok((
@@ -60,6 +60,8 @@ pub(in crate::index_db) fn query_model_distribution(
     })?;
     let mut entries: Vec<ModelDistRawRow> = Vec::new();
     let mut grand_total: i64 = 0;
+    let mut total_cache_read_tokens: i64 = 0;
+    let mut total_input_tokens: i64 = 0;
     for row in rows {
         let (
             model,
@@ -82,6 +84,8 @@ pub(in crate::index_db) fn query_model_distribution(
             cost_usd,
             cost_usd_partial,
         ) = row?;
+        total_cache_read_tokens += cache_read;
+        total_input_tokens += input_t;
         // A source this build does not know is left out, not misattributed.
         let Some(source) = SessionSource::from_stored(&source) else {
             continue;
@@ -109,7 +113,7 @@ pub(in crate::index_db) fn query_model_distribution(
             cost_usd_partial,
         ));
     }
-    Ok(entries
+    let dist = entries
         .into_iter()
         .map(
             |(
@@ -164,5 +168,6 @@ pub(in crate::index_db) fn query_model_distribution(
                 }
             },
         )
-        .collect())
+        .collect();
+    Ok((dist, total_cache_read_tokens, total_input_tokens))
 }

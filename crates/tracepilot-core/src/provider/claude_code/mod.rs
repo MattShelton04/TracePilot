@@ -42,6 +42,7 @@ mod translate;
 mod translate_abandoned;
 mod translate_agents;
 mod translate_assistant;
+mod translate_finish;
 mod translate_user;
 mod usage;
 
@@ -93,6 +94,9 @@ pub struct ClaudeParse {
     /// date the session and its runs.
     pub request_times: Vec<(usize, DateTime<Utc>)>,
     pub diagnostics: ClaudeDiagnostics,
+    /// Metadata harvested from native records during translation so compact
+    /// parses can drop raw native JSON before summarization.
+    native_meta: summary::NativeSummaryMeta,
 }
 
 impl ClaudeParse {
@@ -189,4 +193,17 @@ pub fn parse_claude_session(main: &Path, is_cancelled: &impl Fn() -> bool) -> Re
     let main_lines = reader::read_jsonl(main, is_cancelled, &mut diagnostics)?;
     let children = subagents::load(main, is_cancelled, &mut diagnostics)?;
     translate::translate(main_lines, children, is_cancelled, diagnostics)
+}
+
+/// Compact parse for indexing: drops raw native records and duplicate
+/// Copilot-shaped `raw.data` trees on known non-incident events while keeping
+/// identical `typed_data`, summary metadata, metrics, turns and diagnostics.
+pub fn parse_claude_session_compact(
+    main: &Path,
+    is_cancelled: &impl Fn() -> bool,
+) -> Result<ClaudeParse> {
+    let mut diagnostics = ClaudeDiagnostics::default();
+    let main_lines = reader::read_jsonl(main, is_cancelled, &mut diagnostics)?;
+    let children = subagents::load(main, is_cancelled, &mut diagnostics)?;
+    translate::translate_compact(main_lines, children, is_cancelled, diagnostics)
 }

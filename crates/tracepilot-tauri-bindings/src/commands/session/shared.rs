@@ -10,7 +10,9 @@ use tracepilot_core::paths::SessionPaths;
 use tracepilot_core::provider::{ResolvedSession, SessionSource};
 
 use crate::error::BindingsError;
-use crate::types::{CachedEvents, EventCache, SourceStamp};
+use crate::types::{CachedEvents, EventCache, IncidentTotals, SourceStamp};
+
+use super::detail::count_incidents;
 
 pub(super) fn system_time_to_unix_millis(time: Option<SystemTime>) -> Option<i64> {
     time.and_then(|t| t.duration_since(UNIX_EPOCH).ok())
@@ -83,106 +85,154 @@ pub(super) fn load_cached_typed_events(
     cache: &EventCache,
     session: &ResolvedSession,
 ) -> Result<(Arc<Vec<TypedEvent>>, SourceStamp), BindingsError> {
-    let (events, _, stamp) = load_cached(cache, session)?;
-    Ok((events, stamp))
+    let entry = load_cached(cache, session, Payload::Typed)?;
+    Ok((entry.events, entry.stamp))
 }
 
-/// The session's display summary. Other sources build it from more than the
-/// events, so it is cached with them per `source_version`; Copilot's is
-/// derived from the cached events on each call, as before. Blocking.
+/// Promote a compact entry on the first Raw Events request. Pagination and
+/// filtering then share the full events until the session changes or is evicted.
+pub(super) fn load_cached_raw_events(
+    cache: &EventCache,
+    session: &ResolvedSession,
+) -> Result<Arc<Vec<TypedEvent>>, BindingsError> {
+    Ok(load_cached(cache, session, Payload::Raw)?.events)
+}
+
+/// The session's display summary, cached per `source_version` across all
+/// sources (including Copilot, populated lazily on first detail/summary read).
+/// Blocking.
 pub(super) fn load_cached_summary(
     cache: &EventCache,
     session: &ResolvedSession,
 ) -> Result<SessionSummary, BindingsError> {
-    Ok(load_cached_events_and_summary(cache, session)?.1)
+    Ok(load_cached_detail(cache, session)?.0)
 }
 
-/// The session's events and display summary from one cache lookup, so both
-/// describe the same source state. Blocking.
-pub(super) fn load_cached_events_and_summary(
+/// The session's display summary and incident totals from one cache lookup,
+/// lazily computing and caching both on the `CachedEvents` entry so repeat
+/// `get_session_detail` calls avoid re-reconstructing turns and re-scanning
+/// events. Blocking.
+pub(super) fn load_cached_detail(
     cache: &EventCache,
     session: &ResolvedSession,
-) -> Result<(Arc<Vec<TypedEvent>>, SessionSummary), BindingsError> {
-    let (events, summary, _) = load_cached(cache, session)?;
-    let summary = match summary {
-        Some(summary) => SessionSummary::clone(&summary),
-        None => session
-            .provider
-            .summary_from_events(&session.locator, &events)?,
+) -> Result<(SessionSummary, Option<IncidentTotals>), BindingsError> {
+    let CachedEvents {
+        events,
+        summary,
+        incident_totals,
+        stamp,
+        ..
+    } = load_cached(cache, session, Payload::Typed)?;
+    let (summary_arc, computed_summary) = match summary {
+        Some(summary) => (summary, false),
+        None => (
+            Arc::new(
+                session
+                    .provider
+                    .summary_from_events(&session.locator, &events)?,
+            ),
+            true,
+        ),
     };
-    Ok((events, summary))
+    let (incidents, computed_incidents) = match incident_totals {
+        Some(totals) => (totals, false),
+        None => (count_incidents(&events), true),
+    };
+    if (computed_summary || computed_incidents)
+        && let Ok(mut lru) = cache.lock()
+        && let Some(entry) = lru.get_mut(session.locator.id.as_str())
+        && entry.stamp.version == stamp.version
+    {
+        if entry.summary.is_none() {
+            entry.summary = Some(Arc::clone(&summary_arc));
+        }
+        if entry.incident_totals.is_none() {
+            entry.incident_totals = Some(incidents.clone());
+        }
+    }
+    let mut summary = SessionSummary::clone(&summary_arc);
+    // Copilot fingerprints cover the transcript and workspace, not side files.
+    if !computed_summary && session.locator.source == SessionSource::Copilot {
+        tracepilot_core::summary::apply_artifact_flags(&mut summary, &session.locator.primary_path);
+    }
+    Ok((summary, incidents))
 }
 
-type Cached = (
-    Arc<Vec<TypedEvent>>,
-    Option<Arc<SessionSummary>>,
-    SourceStamp,
-);
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Payload {
+    Typed,
+    Raw,
+}
 
-fn load_cached(cache: &EventCache, session: &ResolvedSession) -> Result<Cached, BindingsError> {
+fn load_cached(
+    cache: &EventCache,
+    session: &ResolvedSession,
+    payload: Payload,
+) -> Result<CachedEvents, BindingsError> {
     let session_id = session.locator.id.as_str();
-    let stamp = source_stamp(session)?;
-    let hit = |lru: &mut lru::LruCache<String, CachedEvents>| {
+    let hit = |stamp: &SourceStamp| {
+        let mut lru = cache.lock().ok()?;
         lru.get(session_id)
-            .filter(|cached| cached.stamp.version == stamp.version)
-            .map(|cached| (Arc::clone(&cached.events), cached.summary.clone()))
+            .filter(|cached| {
+                cached.stamp.version == stamp.version
+                    && (payload == Payload::Typed || cached.has_raw_data)
+            })
+            .cloned()
     };
-    let cached = match cache.lock() {
-        Ok(mut lru) => hit(&mut lru),
-        Err(_) => {
-            tracing::warn!("Event cache Mutex poisoned — skipping cache read");
-            None
-        }
-    };
-
-    if let Some((events, summary)) = cached {
-        return Ok((events, summary, stamp));
+    if let Some(entry) = hit(&source_stamp(session)?) {
+        return Ok(entry);
     }
-
-    // Single-flight per session: concurrent misses (prefetch racing the
-    // foreground open, detail racing turns) wait for one parse and then hit
-    // the cache, instead of each parsing the same event log.
     let parse_lock = session_parse_lock(session_id);
     let _parsing = parse_lock.lock().unwrap_or_else(|p| p.into_inner());
-    if let Ok(mut lru) = cache.lock()
-        && let Some((events, summary)) = hit(&mut lru)
-    {
-        return Ok((events, summary, stamp));
+    // The transcript may have changed while another request was parsing.
+    let stamp = source_stamp(session)?;
+    if let Some(entry) = hit(&stamp) {
+        return Ok(entry);
     }
 
-    let (events, summary) = load_display(session)?;
-    let events = Arc::new(events);
-    let summary = summary.map(Arc::new);
-
+    let (events, summary) = load_display(session, payload)?;
+    let mut entry = CachedEvents {
+        events: Arc::new(events),
+        summary: summary.map(Arc::new),
+        incident_totals: None,
+        stamp,
+        has_raw_data: payload == Payload::Raw || session.locator.source != SessionSource::Copilot,
+    };
     if let Ok(mut lru) = cache.lock() {
-        lru.put(
-            session_id.to_string(),
-            CachedEvents {
-                events: Arc::clone(&events),
-                summary: summary.clone(),
-                stamp: stamp.clone(),
-            },
-        );
+        if let Some(old) = lru.peek(session_id)
+            && old.stamp.version == entry.stamp.version
+        {
+            entry.summary = old.summary.clone();
+            entry.incident_totals = old.incident_totals.clone();
+        }
+        lru.put(session_id.to_string(), entry.clone());
     } else {
         tracing::warn!("Event cache Mutex poisoned — skipping cache write");
     }
-
-    Ok((events, summary, stamp))
+    Ok(entry)
 }
 
-/// One load of the session's events, plus its summary for every source but
-/// Copilot. Their summaries need the whole parse, which a load of the events
-/// has already done.
+/// Copilot can defer summary generation and retain compact data until the
+/// inspector needs raw events. Other providers derive both in one snapshot.
 fn load_display(
     session: &ResolvedSession,
+    payload: Payload,
 ) -> Result<(Vec<TypedEvent>, Option<SessionSummary>), BindingsError> {
     // Some sessions exist in the index but have no event log yet — e.g. a
     // freshly-created session, or one whose log was cleaned up. Providers
     // return `Ok(None)` for that case so best-effort callers (prefetch,
     // shutdown metrics) don't surface noise as "Failed to open" errors.
     if session.locator.source == SessionSource::Copilot {
-        let events = session.provider.load_events(&session.locator, &|| false)?;
-        return Ok((events.unwrap_or_default(), None));
+        if payload == Payload::Raw {
+            let events = session.provider.load_events(&session.locator, &|| false)?;
+            return Ok((events.unwrap_or_default(), None));
+        }
+        let events_path = SessionPaths::from_root(&session.locator.primary_path).events_jsonl();
+        if !events_path.is_file() {
+            return Ok((Vec::new(), None));
+        }
+        let parsed = tracepilot_core::parsing::events::parse_typed_events_compact(&events_path)?;
+        return Ok((parsed.events, None));
     }
     let snapshot = session
         .provider
@@ -190,26 +240,32 @@ fn load_display(
     Ok((snapshot.events.unwrap_or_default(), Some(snapshot.summary)))
 }
 
+type SessionLockMap = LazyLock<Mutex<HashMap<String, Arc<Mutex<()>>>>>;
+
 /// Per-session parse locks. Entries are removed once no caller holds them,
 /// so the map only contains sessions that are being parsed right now.
-static PARSE_LOCKS: LazyLock<Mutex<HashMap<String, Arc<Mutex<()>>>>> =
-    LazyLock::new(|| Mutex::new(HashMap::new()));
+static PARSE_LOCKS: SessionLockMap = LazyLock::new(|| Mutex::new(HashMap::new()));
 
-struct SessionParseLock {
+/// Per-session turn reconstruction locks so concurrent `get_session_turns`
+/// and `get_session_turn_activity` calls reconstruct turns once.
+static TURN_LOCKS: SessionLockMap = LazyLock::new(|| Mutex::new(HashMap::new()));
+
+pub(super) struct SessionKeyedLock {
+    map: &'static SessionLockMap,
     session_id: String,
     lock: Arc<Mutex<()>>,
 }
 
-impl std::ops::Deref for SessionParseLock {
+impl std::ops::Deref for SessionKeyedLock {
     type Target = Mutex<()>;
     fn deref(&self) -> &Mutex<()> {
         &self.lock
     }
 }
 
-impl Drop for SessionParseLock {
+impl Drop for SessionKeyedLock {
     fn drop(&mut self) {
-        let mut locks = PARSE_LOCKS.lock().unwrap_or_else(|p| p.into_inner());
+        let mut locks = self.map.lock().unwrap_or_else(|p| p.into_inner());
         // Two references remain when this is the last user: ours and the map's.
         if Arc::strong_count(&self.lock) <= 2 {
             locks.remove(&self.session_id);
@@ -217,13 +273,22 @@ impl Drop for SessionParseLock {
     }
 }
 
-fn session_parse_lock(session_id: &str) -> SessionParseLock {
-    let mut locks = PARSE_LOCKS.lock().unwrap_or_else(|p| p.into_inner());
+fn acquire_keyed_lock(map: &'static SessionLockMap, session_id: &str) -> SessionKeyedLock {
+    let mut locks = map.lock().unwrap_or_else(|p| p.into_inner());
     let lock = Arc::clone(locks.entry(session_id.to_string()).or_default());
-    SessionParseLock {
+    SessionKeyedLock {
+        map,
         session_id: session_id.to_string(),
         lock,
     }
+}
+
+fn session_parse_lock(session_id: &str) -> SessionKeyedLock {
+    acquire_keyed_lock(&PARSE_LOCKS, session_id)
+}
+
+pub(super) fn session_turn_lock(session_id: &str) -> SessionKeyedLock {
+    acquire_keyed_lock(&TURN_LOCKS, session_id)
 }
 
 #[cfg(test)]

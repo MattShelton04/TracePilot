@@ -35,7 +35,7 @@ pub async fn get_session_pull_requests(
         if !index_path.exists() {
             return Ok(Vec::new());
         }
-        let db = tracepilot_indexer::index_db::IndexDb::open_readonly(&index_path)?;
+        let db = crate::helpers::open_pooled_readonly(&index_path)?;
         let rows = db.get_session_pull_requests(&sid)?;
         Ok::<_, BindingsError>(rows.into_iter().map(session_pull_request).collect())
     })
@@ -106,7 +106,7 @@ pub async fn get_session_pull_request_related_counts(
         if !index_path.exists() {
             return Ok(Vec::new());
         }
-        let db = tracepilot_indexer::index_db::IndexDb::open_readonly(&index_path)?;
+        let db = crate::helpers::open_pooled_readonly(&index_path)?;
         let rows = db.get_session_pull_request_related_counts(&sid)?;
         Ok::<_, BindingsError>(rows.into_iter().map(related_count).collect())
     })
@@ -132,7 +132,7 @@ pub async fn get_pull_request_sessions(
         if !index_path.exists() {
             return Ok(Vec::new());
         }
-        let db = tracepilot_indexer::index_db::IndexDb::open_readonly(&index_path)?;
+        let db = crate::helpers::open_pooled_readonly(&index_path)?;
         let rows = db.get_pull_request_sessions(&key)?;
         Ok::<_, BindingsError>(rows.into_iter().map(session_link).collect())
     })

@@ -1,19 +1,33 @@
 //! Resolve a session id to the provider that owns it and its locator.
 
 use std::path::{Component, Path, PathBuf};
+use std::sync::LazyLock;
 
 use tracepilot_core::TracePilotError;
 use tracepilot_core::ids::SessionId;
 use tracepilot_core::provider::{
     ResolvedSession, SessionLocator, SessionSource, SourceCapabilities,
 };
-use tracepilot_indexer::index_db::IndexDb;
 
+use crate::cache::GenerationCache;
 use crate::config::{SharedConfig, TracePilotConfig};
 use crate::error::{BindingsError, CmdResult};
 use crate::providers::registry_for;
 
 use super::cache::read_config;
+use super::db_pool::open_pooled_readonly;
+
+/// In-memory cache of `(index_path, session_id) -> SessionLocator` so repeated
+/// per-session IPC commands (detail, turns, activity, metrics, freshness,
+/// context, prompt cache) avoid opening SQLite on every click. Invalidated
+/// alongside the search read caches whenever the index changes.
+static LOCATOR_CACHE: LazyLock<GenerationCache<(PathBuf, SessionId), SessionLocator>> =
+    LazyLock::new(|| GenerationCache::new(256));
+
+/// Drop cached session locators (called whenever the index is mutated or reset).
+pub(crate) fn invalidate_locator_cache() {
+    LOCATOR_CACHE.invalidate();
+}
 
 /// Resolve a session through the locator the index stored for it, falling
 /// back to the providers when the index has no usable row. Blocking.
@@ -37,13 +51,28 @@ pub(super) fn stored_locator(index_path: &Path, session_id: &SessionId) -> Optio
     if !index_path.exists() {
         return None;
     }
-    IndexDb::open_readonly(index_path)
-        .and_then(|db| db.get_session_locator(session_id))
+    let key = (index_path.to_path_buf(), session_id.clone());
+    let generation = LOCATOR_CACHE.generation();
+    if let Some(cached) = LOCATOR_CACHE.get(&key) {
+        return Some(cached);
+    }
+    let locator = open_pooled_readonly(index_path)
         .map_err(|error| {
             tracing::debug!(%error, "Index lookup failed; resolving the session from disk");
         })
         .ok()
-        .flatten()
+        .and_then(|db| {
+            db.get_session_locator(session_id)
+                .map_err(|error| {
+                    tracing::debug!(%error, "Index lookup failed; resolving the session from disk");
+                })
+                .ok()
+                .flatten()
+        });
+    if let Some(ref found) = locator {
+        LOCATOR_CACHE.insert(generation, key, found.clone());
+    }
+    locator
 }
 
 /// Resolve a session and run a blocking closure with it.

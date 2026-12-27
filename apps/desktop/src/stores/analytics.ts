@@ -30,6 +30,7 @@ import {
   presetRange,
 } from "@/utils/analyticsFilters";
 import { createAnalyticsPrefetch } from "@/utils/analyticsPrefetch";
+import { isNoopIndexingFinished } from "@/utils/indexingEvents";
 import { fetchAvailableRepos, repositoryForSource } from "./analytics/sessionScope";
 import { usePreferencesStore } from "./preferences";
 import { useSessionsStore } from "./sessions";
@@ -233,7 +234,8 @@ export const useAnalyticsStore = defineStore("analytics", () => {
   // (or, right after first-run indexing, partial) numbers until the filters
   // change.
   const dataRevision = ref(0);
-  const watchIndexUpdates = useScopedEventListener(IPC_EVENTS.INDEXING_FINISHED, () => {
+  const watchIndexUpdates = useScopedEventListener(IPC_EVENTS.INDEXING_FINISHED, (event) => {
+    if (isNoopIndexingFinished(event)) return;
     for (const f of allFetchers) f.invalidate();
     dataRevision.value += 1;
     background.rewarm();

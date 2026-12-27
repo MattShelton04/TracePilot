@@ -198,7 +198,7 @@ impl PullRequestRefresher {
         if !ctx.index_path.exists() {
             return Ok(Plan::default());
         }
-        let db = IndexDb::open_readonly(&ctx.index_path)?;
+        let db = crate::helpers::open_pooled_readonly(&ctx.index_path)?;
         let now = ctx.now;
         let backed_off: HashSet<String> = self
             .memory()

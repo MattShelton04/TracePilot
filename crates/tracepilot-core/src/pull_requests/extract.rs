@@ -246,7 +246,10 @@ pub fn extract_pull_requests(
                 if !is_user_prompt(event) {
                     continue;
                 }
-                let content = event.raw.data.get("content").and_then(Value::as_str);
+                let content = match &event.typed_data {
+                    crate::parsing::events::TypedEventData::UserMessage(d) => d.content.as_deref(),
+                    _ => event.raw.data.get("content").and_then(Value::as_str),
+                };
                 for part in content.into_iter().flat_map(bounded) {
                     for url in pr_urls(part) {
                         if let Some(key) = scope.url_key(&url) {
@@ -292,13 +295,20 @@ pub fn extract_pull_requests(
 /// recorded) is the user or a slash command they ran. System, skill,
 /// subagent and local command-output messages are not prompts.
 fn is_user_prompt(event: &TypedEvent) -> bool {
-    event.raw.agent_id.is_none()
-        && match event.raw.data.get("source") {
-            None | Some(Value::Null) => true,
-            Some(source) => source.as_str().is_some_and(|source| {
-                source == "user" || (source.starts_with("command-") && source != "command-local")
-            }),
-        }
+    if event.raw.agent_id.is_some() {
+        return false;
+    }
+    let source = match &event.typed_data {
+        crate::parsing::events::TypedEventData::UserMessage(d) => d.source.as_deref(),
+        _ => match event.raw.data.get("source") {
+            None | Some(Value::Null) => None,
+            Some(Value::String(source)) => Some(source.as_str()),
+            Some(_) => return false,
+        },
+    };
+    source.is_none_or(|source| {
+        source == "user" || (source.starts_with("command-") && source != "command-local")
+    })
 }
 
 /// Claude Code's `pr-link`: `prUrl` when it is a valid address, else

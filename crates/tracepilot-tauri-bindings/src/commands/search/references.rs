@@ -19,7 +19,7 @@ pub async fn get_search_stats(
     let index_path = cfg.index_db_path();
 
     blocking_cmd!({
-        let db = tracepilot_indexer::index_db::IndexDb::open_readonly(&index_path)?;
+        let db = crate::helpers::open_pooled_readonly(&index_path)?;
 
         let stats = db.search_stats()?;
 
@@ -41,7 +41,7 @@ pub async fn get_search_repositories(
     let index_path = cfg.index_db_path();
 
     blocking_cmd!({
-        let db = tracepilot_indexer::index_db::IndexDb::open_readonly(&index_path)?;
+        let db = crate::helpers::open_pooled_readonly(&index_path)?;
         db.search_repositories()
     })
 }

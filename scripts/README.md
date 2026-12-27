@@ -69,6 +69,7 @@ README of its folder or of a parent folder; `pnpm check:changed` runs it.
 
 | Entry point | Purpose | Platform / prerequisites / effects |
 | --- | --- | --- |
+| `bash scripts/setup-linux.sh [--skip-apt] [--skip-pnpm]` | Bootstrap a Linux or cloud headless environment (installs Tauri Linux system libraries mirroring CI plus `pnpm install`). | Linux/Ubuntu; idempotent; installs missing apt packages and workspace `node_modules`. |
 | `pwsh -File scripts/build.ps1` | Run `cargo build --workspace` and `pnpm -r build`. | PowerShell; writes build outputs. It is not a release installer command. |
 | `pwsh -File scripts/clean.ps1` | Remove selected build caches or outputs. | PowerShell; destructive to generated files. Review `-Frontend`, `-Full`, and `-Deep` before use. |
 | `pwsh -File scripts/bump-version.ps1 -Version X.Y.Z` | Synchronise workspace versions and lockfiles. | PowerShell; requires pnpm and cargo-edit; modifies manifests and lockfiles. See the [release guide](../docs/releasing.md). |

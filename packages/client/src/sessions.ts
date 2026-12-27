@@ -25,7 +25,11 @@ import type {
   TurnsResponse,
 } from "@tracepilot/types";
 
-import type { FileCheckpoint, FileVersionContent } from "./generated/bindings.js";
+import type {
+  FileCheckpoint,
+  FileVersionContent,
+  RunningSessionState,
+} from "./generated/bindings.js";
 import { invoke } from "./internal/core.js";
 import { toRustOptional } from "./internal/optional.js";
 
@@ -46,6 +50,11 @@ export async function listSessions(options?: {
         }
       : undefined,
   );
+}
+
+/** Lightweight liveness poll returning only currently running sessions. */
+export async function getRunningSessions(): Promise<RunningSessionState[]> {
+  return invoke<RunningSessionState[]>("get_running_sessions");
 }
 
 export async function getSessionDetail(sessionId: string): Promise<SessionDetail> {

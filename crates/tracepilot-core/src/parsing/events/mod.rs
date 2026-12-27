@@ -25,6 +25,7 @@
 mod aggregate;
 mod raw;
 mod session_model;
+mod single_pass;
 mod skill_refs;
 mod snapshot;
 #[cfg(test)]
@@ -32,7 +33,6 @@ mod snapshot_tests;
 #[cfg(test)]
 mod tests;
 mod typed;
-mod typed_extended;
 mod types;
 
 pub use aggregate::{extract_combined_shutdown_data, extract_session_start};
@@ -41,6 +41,7 @@ pub use session_model::{
     AUTO_MODEL, SessionEffortTracker, SessionModelTracker, current_session_effort,
     current_session_model, is_auto_model,
 };
+pub use single_pass::{parse_typed_events_compact, parse_typed_events_compact_cancellable};
 pub use snapshot::{EventSnapshot, load_event_snapshot};
 pub use typed::{
     ParsedEvents, TypedEvent, TypedEventData, parse_typed_events, parse_typed_events_cancellable,
@@ -48,6 +49,7 @@ pub use typed::{
 };
 
 pub(crate) use raw::{parse_json_line_lenient, recover_appended_record};
+pub(crate) use single_pass::retains_raw_data_in_compact;
 pub(crate) use typed::typed_data_from_raw;
 mod agent_usage;
 pub use agent_usage::extract_agent_usage;

@@ -201,20 +201,62 @@ fn reindex_sources(
         tracker.emit(&mut on_progress, None);
     }
 
-    let (mut indexed, mut skipped) = (0, 0);
+    let stored_map = if incremental {
+        Some(db.load_session_staleness_map()?)
+    } else {
+        None
+    };
+    let (mut indexed, mut skipped, mut pruned) = (0, 0, 0);
     for pass in &passes {
         let source = pass.provider.source();
         tracker.begin_source(source, pass.sessions.len());
-        let mut stale = Vec::new();
-        for session in &pass.sessions {
-            if !incremental || db.session_is_stale(pass.provider.as_ref(), session) {
-                stale.push(session);
-            } else {
-                skipped += 1;
-                tracker.increment();
-                tracker.emit_if_ready(&mut on_progress, None);
+        let stale: Vec<&SessionLocator> = match &stored_map {
+            None => pass.sessions.iter().collect(),
+            Some(stored_map) => {
+                let request_sessions = if source == SessionSource::ClaudeCode {
+                    db.load_request_record_sessions()?
+                } else {
+                    HashSet::new()
+                };
+                let min_version = index_db::IndexDb::session_analytics_version(source);
+                let provider = pass.provider.as_ref();
+                let check_one = |session: &SessionLocator| -> bool {
+                    let Some((Some(stored_fp), version)) = stored_map.get(session.id.as_str())
+                    else {
+                        return true;
+                    };
+                    if *version < min_version {
+                        return true;
+                    }
+                    if source == SessionSource::ClaudeCode
+                        && request_sessions.contains(session.id.as_str())
+                    {
+                        return true;
+                    }
+                    provider
+                        .fingerprint(session)
+                        .and_then(|fp| provider.stored_fingerprint(&fp))
+                        .map_or(true, |current| stored_fp != &current)
+                };
+                let flags: Vec<bool> = if pass.sessions.len() >= 16 {
+                    use rayon::prelude::*;
+                    pass.sessions.par_iter().map(check_one).collect()
+                } else {
+                    pass.sessions.iter().map(check_one).collect()
+                };
+                let mut out = Vec::new();
+                for (session, is_stale) in pass.sessions.iter().zip(flags) {
+                    if is_stale {
+                        out.push(session);
+                    } else {
+                        skipped += 1;
+                        tracker.increment();
+                        tracker.emit_if_ready(&mut on_progress, None);
+                    }
+                }
+                out
             }
-        }
+        };
         match index_batches(
             &db,
             scope,
@@ -236,13 +278,14 @@ fn reindex_sources(
             }
             Err(error) => return Err(error),
         }
-        prune(&db, scope, pass);
+        pruned += prune(&db, scope, pass);
     }
     // Final 100% emission is guaranteed by is_complete() in emit_if_ready.
 
     tracing::debug!(
         indexed,
         skipped,
+        pruned,
         total,
         incremental,
         elapsed_ms = start.elapsed().as_millis(),
@@ -254,35 +297,39 @@ fn reindex_sources(
         total,
         indexed,
         skipped,
+        pruned,
     ))
 }
 
 /// Remove a source's sessions that no longer exist, but only after a
-/// complete inventory of its root.
-fn prune(db: &index_db::IndexDb, scope: &IndexScope, pass: &SourcePass) {
+/// complete inventory of its root. Returns the number of pruned rows.
+fn prune(db: &index_db::IndexDb, scope: &IndexScope, pass: &SourcePass) -> usize {
     let source = pass.provider.source();
     if !pass.complete {
-        return;
+        return 0;
     }
     let live_ids: HashSet<&str> = pass.sessions.iter().map(|s| s.id.as_str()).collect();
     match db.prune_source(source, &live_ids, &|| scope.is_current(source)) {
-        Ok(pruned) if pruned > 0 => {
+        Ok(0) => 0,
+        Ok(pruned) => {
             tracing::info!(
                 source = source.as_str(),
                 pruned,
                 "Pruned deleted sessions from index"
             );
+            pruned
         }
         Err(IndexerError::StaleSource { .. }) => {
             tracing::info!(
                 source = source.as_str(),
                 "Source configuration changed; prune rolled back"
             );
+            0
         }
         Err(e) => {
             tracing::warn!(source = source.as_str(), error = %e, "Failed to prune deleted sessions");
+            0
         }
-        _ => {}
     }
 }
 

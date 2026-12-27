@@ -19,6 +19,7 @@ use super::postprocess::{
 mod agent_control;
 mod agent_messages;
 mod background_shells;
+mod index_tracker;
 mod messages;
 mod ownership;
 mod session_events;
@@ -29,6 +30,7 @@ mod tool_exec;
 #[cfg(test)]
 mod tests;
 
+pub use index_tracker::TurnIndexTracker;
 pub(crate) use state::new_turn;
 
 /// Encapsulated state machine for reconstructing conversation turns from events.
@@ -395,25 +397,6 @@ impl PendingSkillInvocation {
             return false;
         }
 
-        let Some(content) = data.content.as_deref().map(str::trim_start) else {
-            return false;
-        };
-        if !content.starts_with("<skill-context") {
-            return false;
-        }
-        if let Some(name) = self.name.as_deref()
-            && !content.contains(&format!("name=\"{name}\""))
-            && !content.contains(&format!("name='{name}'"))
-        {
-            return false;
-        }
-        if let Some(skill_content) = self.content.as_deref()
-            && !skill_content.trim().is_empty()
-            && !content.contains(skill_content)
-        {
-            return false;
-        }
-
-        true
+        index_tracker::matches_skill_context(self.name.as_deref(), self.content.as_deref(), data)
     }
 }

@@ -33,6 +33,7 @@ import { type AsyncGuard, toErrorMessage, useAsyncGuard } from "@tracepilot/ui";
 import { defineStore } from "pinia";
 import { markRaw, reactive, ref, toRaw } from "vue";
 import { useScopedEventListener } from "@/composables/useScopedEventListener";
+import { isNoopIndexingFinished } from "@/utils/indexingEvents";
 import { logWarn } from "@/utils/logger";
 
 export interface PullRequestKeyParts {
@@ -232,7 +233,8 @@ export const usePullRequestSessionsStore = defineStore("pullRequestSessions", ()
 
   // A pass can link other sessions to these pull requests: every entry and
   // menu list may be out of date. Loads replace them; the old ones stay shown.
-  const watchIndexUpdates = useScopedEventListener(IPC_EVENTS.INDEXING_FINISHED, () => {
+  const watchIndexUpdates = useScopedEventListener(IPC_EVENTS.INDEXING_FINISHED, (event) => {
+    if (isNoopIndexingFinished(event)) return;
     for (const entry of entries.values()) {
       entry.stale = true;
       for (const list of entry.lists.values()) staleLists.add(toRaw(list));

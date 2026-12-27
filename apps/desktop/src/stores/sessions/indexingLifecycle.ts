@@ -1,9 +1,11 @@
-import { reindexSessions } from "@tracepilot/client";
+import { type RunningSessionState, reindexSessions } from "@tracepilot/client";
 import type { SessionListItem } from "@tracepilot/types";
 import { runAction, toErrorMessage, useInflightPromise } from "@tracepilot/ui";
 import { type Ref, type ShallowRef, watch } from "vue";
 import { isAlreadyIndexingError } from "@/utils/backendErrors";
 import { logDebug, logError, logWarn } from "@/utils/logger";
+
+import { withRunningStates } from "./runningStates";
 
 export interface IndexingLifecycleDeps {
   /** Backing session list — wholesale-replaced on every fetch/refresh. */
@@ -13,6 +15,8 @@ export interface IndexingLifecycleDeps {
   error: Ref<string | null>;
   /** Backend session-list fetcher (typically `listSessions`). */
   fetchAllSessions: () => Promise<SessionListItem[]>;
+  /** Optional lightweight liveness fetcher (typically `getRunningSessions`). */
+  fetchRunningSessions?: () => Promise<RunningSessionState[]>;
 }
 
 export interface IndexingLifecycle {
@@ -41,19 +45,22 @@ function refreshFailureMessage(e: unknown): string {
 /**
  * Indexing throttle + cache + dedupe state machine for the sessions store.
  *
- * Owns three in-flight slots (fetch, index, post-index refresh) plus the
+ * Owns the fetch, index, post-index refresh and liveness requests plus the
  * `lastIndexedAt` throttle. Pure factory — no Pinia, no Vue lifecycle
  * beyond reading/writing (and synchronously watching) the refs that the
  * store passes in.
  */
 export function createIndexingLifecycle(deps: IndexingLifecycleDeps): IndexingLifecycle {
-  const { sessions, loading, indexing, error, fetchAllSessions } = deps;
+  const { sessions, loading, indexing, error, fetchAllSessions, fetchRunningSessions } = deps;
 
   // Both fetchSessions and refreshSessions share this slot so a silent
   // background refresh coalesces with any concurrent explicit fetch.
   const fetchInflight = useInflightPromise<void>();
   const indexInflight = useInflightPromise<[number, number]>();
   const postIndexRefreshInflight = useInflightPromise<SessionListItem[]>();
+  const runningRefreshInflight = useInflightPromise<RunningSessionState[]>();
+  // Failed full reads must be retried even if the next pass has no updates.
+  let needsFullRefresh = false;
   let lastIndexedAt = 0;
 
   // Bumped whenever an error is shown. A reload that succeeds clears only an
@@ -76,6 +83,22 @@ export function createIndexingLifecycle(deps: IndexingLifecycleDeps): IndexingLi
     if (errorEpoch === epoch) error.value = null;
   }
 
+  function setSessionsIfChanged(result: SessionListItem[]) {
+    if (sessions.value !== result) {
+      runningRefreshInflight.clear();
+      sessions.value = result;
+    }
+  }
+
+  async function refreshSessionsAfterIndex() {
+    return postIndexRefreshInflight.run(async () => {
+      needsFullRefresh = true;
+      const result = await fetchAllSessions();
+      needsFullRefresh = false;
+      return result;
+    });
+  }
+
   async function fetchSessions() {
     const existing = fetchInflight.current();
     if (existing) return existing;
@@ -84,9 +107,7 @@ export function createIndexingLifecycle(deps: IndexingLifecycleDeps): IndexingLi
         loading,
         error,
         action: fetchAllSessions,
-        onSuccess: (result) => {
-          sessions.value = result;
-        },
+        onSuccess: setSessionsIfChanged,
       });
     });
   }
@@ -97,7 +118,9 @@ export function createIndexingLifecycle(deps: IndexingLifecycleDeps): IndexingLi
     return fetchInflight.run(async () => {
       const epoch = errorEpoch;
       try {
-        sessions.value = await fetchAllSessions();
+        // Share postIndexRefreshInflight so an INDEXING_FINISHED reload and
+        // the reindexSessions() continuation coalesce into one IPC call.
+        setSessionsIfChanged(await refreshSessionsAfterIndex());
         clearErrorShownBefore(epoch);
       } catch (e) {
         logError("[sessions] Silent refresh failed:", e);
@@ -122,8 +145,29 @@ export function createIndexingLifecycle(deps: IndexingLifecycleDeps): IndexingLi
     return refreshSessions();
   }
 
-  async function refreshSessionsAfterIndex() {
-    return postIndexRefreshInflight.run(() => fetchAllSessions());
+  function canUseRunningStateRefresh(
+    counts: [number, number] | null,
+    userInitiated: boolean,
+  ): boolean {
+    if (
+      needsFullRefresh ||
+      !fetchRunningSessions ||
+      userInitiated ||
+      error.value !== null ||
+      !counts
+    ) {
+      return false;
+    }
+    const [updated, total] = counts;
+    return updated === 0 && sessions.value.length > 0 && sessions.value.length === total;
+  }
+
+  async function refreshRunningStates() {
+    if (!fetchRunningSessions) return;
+    const before = sessions.value;
+    const running = await runningRefreshInflight.run(() => fetchRunningSessions());
+    // A full list published while the poll was in flight has newer badges.
+    if (sessions.value === before) sessions.value = withRunningStates(before, running);
   }
 
   async function reindex() {
@@ -132,7 +176,7 @@ export function createIndexingLifecycle(deps: IndexingLifecycleDeps): IndexingLi
       const epoch = errorEpoch;
       try {
         await existingIndex;
-        sessions.value = await refreshSessionsAfterIndex();
+        setSessionsIfChanged(await refreshSessionsAfterIndex());
         clearErrorShownBefore(epoch);
       } catch (e) {
         if (!isAlreadyIndexingError(e)) {
@@ -155,9 +199,7 @@ export function createIndexingLifecycle(deps: IndexingLifecycleDeps): IndexingLi
         }
         return refreshSessionsAfterIndex();
       },
-      onSuccess: (result) => {
-        sessions.value = result;
-      },
+      onSuccess: setSessionsIfChanged,
     });
   }
 
@@ -167,9 +209,10 @@ export function createIndexingLifecycle(deps: IndexingLifecycleDeps): IndexingLi
    * Throttled to at most once per `MIN_INDEX_INTERVAL_MS` to avoid redundant
    * reindexes when the user navigates back to the session list. The periodic
    * auto-refresh path passes `force: true` to bypass the throttle so newly
-   * created sessions on disk become visible on the next tick. The reindex
-   * itself is incremental and cheap; coalescing is handled via
-   * `indexInflight` so a genuinely concurrent reindex won't be duplicated.
+   * created sessions on disk become visible on the next tick. When a background
+   * pass reports zero changed sessions and the count matches the loaded list,
+   * only the compact running-session states are polled instead of reloading the
+   * entire list.
    *
    * Background calls stay silent on failure. A `userInitiated` call (the
    * Refresh button, Retry) reports its failure in `error`. Any call that
@@ -182,14 +225,19 @@ export function createIndexingLifecycle(deps: IndexingLifecycleDeps): IndexingLi
     const existingIndex = indexInflight.current();
     if (existingIndex) {
       let failure: { cause: unknown } | null = null;
+      let counts: [number, number] | null = null;
       try {
-        await existingIndex;
+        counts = await existingIndex;
       } catch (e) {
         logWarn("[sessions] Background reindex in progress failed", e);
         if (!isAlreadyIndexingError(e)) failure = { cause: e };
       }
       try {
-        sessions.value = await refreshSessionsAfterIndex();
+        if (!failure && canUseRunningStateRefresh(counts, userInitiated)) {
+          await refreshRunningStates();
+        } else {
+          setSessionsIfChanged(await refreshSessionsAfterIndex());
+        }
         clearErrorShownBefore(epoch);
       } catch (e) {
         logWarn("[sessions] Failed to refresh session list after background reindex", e);
@@ -205,9 +253,13 @@ export function createIndexingLifecycle(deps: IndexingLifecycleDeps): IndexingLi
     }
 
     try {
-      await indexInflight.run(() => reindexSessions());
+      const counts = await indexInflight.run(() => reindexSessions());
       lastIndexedAt = Date.now();
-      sessions.value = await refreshSessionsAfterIndex();
+      if (canUseRunningStateRefresh(counts, userInitiated)) {
+        await refreshRunningStates();
+      } else {
+        setSessionsIfChanged(await refreshSessionsAfterIndex());
+      }
       clearErrorShownBefore(epoch);
     } catch (e) {
       // A pass started elsewhere (startup, watcher) already covers it, and

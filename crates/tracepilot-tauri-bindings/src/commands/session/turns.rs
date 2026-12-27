@@ -1,6 +1,8 @@
 //! `get_session_turns` — turn reconstruction with LRU cache — and
 //! `get_session_turn_activity`, the turns' start times read from that cache.
 
+use std::sync::Arc;
+
 use tracepilot_core::ConversationTurn;
 use tracepilot_core::provider::ResolvedSession;
 
@@ -11,16 +13,9 @@ use crate::types::{
     CachedTurns, EventCache, SourceStamp, TurnActivityResponse, TurnCache, TurnsResponse,
 };
 
-use super::shared::{load_cached_typed_events, source_stamp, system_time_to_unix_millis};
-
-fn turns_response(mut turns: Vec<ConversationTurn>, stamp: &SourceStamp) -> TurnsResponse {
-    tracepilot_core::turns::prepare_turns_for_ipc(&mut turns);
-    TurnsResponse {
-        turns,
-        events_file_size: stamp.events_file_size,
-        events_file_mtime: system_time_to_unix_millis(stamp.events_file_mtime),
-    }
-}
+use super::shared::{
+    load_cached_typed_events, session_turn_lock, source_stamp, system_time_to_unix_millis,
+};
 
 /// Each turn's start in Unix milliseconds, `None` when the turn has no timestamp.
 fn turn_starts(turns: &[ConversationTurn]) -> Vec<Option<i64>> {
@@ -30,47 +25,63 @@ fn turn_starts(turns: &[ConversationTurn]) -> Vec<Option<i64>> {
         .collect()
 }
 
-/// Runs `read` over the session's reconstructed turns, from the LRU cache
-/// while the source version is unchanged. `read` runs under the cache lock on
-/// a hit, so it should only copy out what the caller needs.
-fn read_turns<T>(
+/// Returns the session's IPC-prepared turns as an `Arc` from the LRU cache
+/// while the source version is unchanged. Uses a per-session single-flight lock
+/// so concurrent `get_session_turns` and `get_session_turn_activity` calls
+/// reconstruct turns once instead of twice, and cache hits avoid both cloning
+/// `Vec<ConversationTurn>` and re-running `prepare_turns_for_ipc`.
+pub(super) fn load_cached_turns(
     session: &ResolvedSession,
     cache: &TurnCache,
     event_cache: &EventCache,
-    read: impl FnOnce(&[ConversationTurn]) -> T,
-) -> Result<(T, SourceStamp), BindingsError> {
-    let session_id = session.locator.id.to_string();
+) -> Result<(Arc<Vec<ConversationTurn>>, SourceStamp), BindingsError> {
+    let session_id = session.locator.id.as_str();
     let stamp = source_stamp(session)?;
-    let Ok(mut lru) = cache.lock() else {
-        tracing::warn!("Turn cache Mutex poisoned — skipping cache read");
-        let (events, stamp) = load_cached_typed_events(event_cache, session)?;
-        let turns = tracepilot_core::turns::reconstruct_turns(events.as_ref());
-        return Ok((read(&turns), stamp));
+    let hit = |lru: &mut lru::LruCache<String, CachedTurns>| {
+        lru.get(session_id)
+            .filter(|cached| cached.stamp.version == stamp.version)
+            .map(|cached| Arc::clone(&cached.turns))
     };
-    if let Some(cached) = lru
-        .get(&session_id)
-        .filter(|cached| cached.stamp.version == stamp.version)
-    {
-        return Ok((read(&cached.turns), stamp));
+
+    match cache.lock() {
+        Ok(mut lru) => {
+            if let Some(turns) = hit(&mut lru) {
+                return Ok((turns, stamp));
+            }
+        }
+        Err(_) => {
+            tracing::warn!("Turn cache Mutex poisoned — skipping cache read");
+            let (events, stamp) = load_cached_typed_events(event_cache, session)?;
+            let mut turns = tracepilot_core::turns::reconstruct_turns(events.as_ref());
+            tracepilot_core::turns::prepare_turns_for_ipc(&mut turns);
+            return Ok((Arc::new(turns), stamp));
+        }
     }
-    drop(lru);
 
-    // Cache miss or stale — parse from disk
+    let turn_lock = session_turn_lock(session_id);
+    let _reconstructing = turn_lock.lock().unwrap_or_else(|p| p.into_inner());
+    if let Ok(mut lru) = cache.lock()
+        && let Some(turns) = hit(&mut lru)
+    {
+        return Ok((turns, stamp));
+    }
+
+    // Cache miss or stale — reconstruct and prepare for IPC once.
     let (events, stamp) = load_cached_typed_events(event_cache, session)?;
-    let turns = tracepilot_core::turns::reconstruct_turns(events.as_ref());
-    let value = read(&turns);
+    let mut turns = tracepilot_core::turns::reconstruct_turns(events.as_ref());
+    tracepilot_core::turns::prepare_turns_for_ipc(&mut turns);
+    let turns = Arc::new(turns);
 
-    // Store full (untrimmed) turns in LRU
     if let Ok(mut lru) = cache.lock() {
         lru.put(
-            session_id,
+            session_id.to_string(),
             CachedTurns {
-                turns,
+                turns: Arc::clone(&turns),
                 stamp: stamp.clone(),
             },
         );
     }
-    Ok((value, stamp))
+    Ok((turns, stamp))
 }
 
 #[tauri::command]
@@ -86,10 +97,12 @@ pub async fn get_session_turns(
     let event_cache = event_cache.inner().clone();
 
     with_session_locator(&state, sid, move |session| {
-        // Clone the turns and run prepare_turns_for_ipc after releasing the
-        // lock, to minimise Mutex hold time on concurrent IPC requests.
-        let (turns, stamp) = read_turns(&session, &cache, &event_cache, <[_]>::to_vec)?;
-        Ok(turns_response(turns, &stamp))
+        let (turns, stamp) = load_cached_turns(&session, &cache, &event_cache)?;
+        Ok(TurnsResponse {
+            turns,
+            events_file_size: stamp.events_file_size,
+            events_file_mtime: system_time_to_unix_millis(stamp.events_file_mtime),
+        })
     })
     .await
 }
@@ -109,8 +122,10 @@ pub async fn get_session_turn_activity(
     let event_cache = event_cache.inner().clone();
 
     with_session_locator(&state, sid, move |session| {
-        let (turn_starts, _) = read_turns(&session, &cache, &event_cache, turn_starts)?;
-        Ok(TurnActivityResponse { turn_starts })
+        let (turns, _) = load_cached_turns(&session, &cache, &event_cache)?;
+        Ok(TurnActivityResponse {
+            turn_starts: turn_starts(&turns),
+        })
     })
     .await
 }

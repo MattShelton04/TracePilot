@@ -11,6 +11,7 @@
 
 #[cfg(test)]
 mod aggregate_tests;
+mod facets;
 mod queries;
 mod query_builder;
 #[cfg(test)]

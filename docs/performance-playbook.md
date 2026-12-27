@@ -124,6 +124,20 @@ $probe = '.\target\release\examples\indexing_workloads.exe'
 ```
 
 Pass `-` for a source to leave it out (Copilot only is the regression check).
+For a single-command cross-platform (Linux, macOS, Windows) synthetic benchmark
+run combining `indexing_workloads` and `search_query_probe` with optional
+`--baseline-bin-dir` comparison, run `node scripts/perf/synthetic-suite.mjs`.
+Add `--mixed` for 1,000 Copilot sessions and 100 synthetic Claude Code sessions with subagents at the default scale.
+`--copilot-dir` and `--claude-dir` affect only indexing. The search matrix always uses a separate synthetic database.
+Each invocation keeps fresh databases in a unique scratch directory. Give `--json` a new filename.
+Treat scratch databases and reports made from private sessions as private.
+
+For timing comparisons, build both revisions first and use `--no-build`.
+Alternate the default order and `--baseline-first` across paired runs on a quiet machine.
+`--repeats` sets the sample count per search operation. Indexing runs once per invocation.
+Inspect digest differences before comparing speed. Changes to responses or counts fail the command.
+Check facet differences separately because equal counts now sort by name.
+
 For a growing live session, null one session's `source_fingerprint` and
 `search_source_fingerprint` in the copy, then run `incr` (a refresh while
 search is stale) or `tick` (a refresh while search is up to date, the usual

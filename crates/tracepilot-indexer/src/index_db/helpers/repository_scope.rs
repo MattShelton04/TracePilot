@@ -127,6 +127,24 @@ impl RepositoryScope {
         clause.push_str(&condition);
         values.append(&mut binds);
     }
+
+    /// Whether a session's `(repository, cwd)` falls inside this scope.
+    /// Mirrors [`Self::condition`] so single-pass facet queries match SQL
+    /// repository filtering identically.
+    pub(in crate::index_db) fn matches(&self, repository: Option<&str>, cwd: Option<&str>) -> bool {
+        if let Some(repo) = repository
+            && self.repositories.contains(repo)
+        {
+            return true;
+        }
+        if !self.folders.is_empty()
+            && repository.is_none_or(str::is_empty)
+            && cwd.is_some_and(|c| self.folders.contains(c))
+        {
+            return true;
+        }
+        false
+    }
 }
 
 /// Each session's distinct `(repository, cwd)`, a blank repository read as none.

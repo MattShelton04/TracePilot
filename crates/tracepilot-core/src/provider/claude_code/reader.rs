@@ -58,8 +58,74 @@ pub(super) fn read_jsonl_bounded(
     let mut bytes = Vec::new();
     let mut lines = Vec::new();
     let mut number = 0;
+    let mut process_line = |number: usize, slice: &[u8]| {
+        let complete = slice.last() == Some(&b'\n');
+        let text = std::str::from_utf8(slice).ok().map(str::trim);
+        // A request record keeps only what the parser reads of it, without
+        // building the rest.
+        if let Some(value) = text.and_then(request_records::stub) {
+            lines.push(Line {
+                line: number,
+                value: Arc::new(value),
+            });
+            return;
+        }
+        let parsed = text
+            .filter(|text| !text.is_empty())
+            .map(parse_json_line_lenient::<Value>);
+        match parsed {
+            None if text.is_some() => {} // blank line
+            Some(Ok(mut value)) if value.is_object() => {
+                if text.is_some_and(might_need_sanitize) {
+                    diagnostics.sanitized_images += sanitize(&mut value);
+                }
+                lines.push(Line {
+                    line: number,
+                    value: Arc::new(value),
+                });
+            }
+            _ if !complete => diagnostics.partial_tails += 1,
+            _ => {
+                diagnostics.malformed_lines += 1;
+                // A resumed CLI's first record lands after a cut-off line.
+                if let Some(mut value) = recover_appended_record(slice, is_claude_record) {
+                    tracing::warn!(
+                        line = number,
+                        "Kept the Claude Code record appended after a cut-off line"
+                    );
+                    diagnostics.sanitized_images += sanitize(&mut value);
+                    lines.push(Line {
+                        line: number,
+                        value: Arc::new(value),
+                    });
+                } else {
+                    tracing::warn!(line = number, "Skipping malformed Claude Code line");
+                }
+            }
+        }
+    };
+
     loop {
         check_cancelled(is_cancelled)?;
+        let fast_consumed = {
+            let available = reader.fill_buf()?;
+            if available.is_empty() {
+                break;
+            }
+            if let Some(nl) = find_newline(available)
+                && nl < max_line_bytes
+            {
+                number += 1;
+                process_line(number, &available[..=nl]);
+                Some(nl + 1)
+            } else {
+                None
+            }
+        };
+        if let Some(n) = fast_consumed {
+            reader.consume(n);
+            continue;
+        }
         bytes.clear();
         let read = read_line_bounded(&mut reader, &mut bytes, max_line_bytes, is_cancelled)?;
         if read.consumed == 0 {
@@ -75,50 +141,21 @@ pub(super) fn read_jsonl_bounded(
             diagnostics.oversized_lines += 1;
             continue;
         }
-        let complete = bytes.last() == Some(&b'\n');
-        let text = std::str::from_utf8(&bytes).ok().map(str::trim);
-        // A request record keeps only what the parser reads of it, without
-        // building the rest.
-        if let Some(value) = text.and_then(request_records::stub) {
-            lines.push(Line {
-                line: number,
-                value: Arc::new(value),
-            });
-            continue;
-        }
-        let parsed = text
-            .filter(|text| !text.is_empty())
-            .map(parse_json_line_lenient::<Value>);
-        match parsed {
-            None if text.is_some() => {} // blank line
-            Some(Ok(mut value)) if value.is_object() => {
-                diagnostics.sanitized_images += sanitize(&mut value);
-                lines.push(Line {
-                    line: number,
-                    value: Arc::new(value),
-                });
-            }
-            _ if !complete => diagnostics.partial_tails += 1,
-            _ => {
-                diagnostics.malformed_lines += 1;
-                // A resumed CLI's first record lands after a cut-off line.
-                if let Some(mut value) = recover_appended_record(&bytes, is_claude_record) {
-                    tracing::warn!(
-                        line = number,
-                        "Kept the Claude Code record appended after a cut-off line"
-                    );
-                    diagnostics.sanitized_images += sanitize(&mut value);
-                    lines.push(Line {
-                        line: number,
-                        value: Arc::new(value),
-                    });
-                } else {
-                    tracing::warn!(line = number, "Skipping malformed Claude Code line");
-                }
-            }
-        }
+        process_line(number, &bytes);
     }
     Ok(lines)
+}
+
+/// Fast pre-check for any key or marker that [`sanitize`] inspects. Includes
+/// `\u` so JSON unicode-escaped keys (e.g. `\u0062ase64`) still go through full
+/// sanitization.
+#[inline]
+fn might_need_sanitize(text: &str) -> bool {
+    text.contains("base64")
+        || text.contains("image")
+        || text.contains("originalFile")
+        || text.contains("isImage")
+        || text.contains("\\u")
 }
 
 /// A top-level transcript record, not an object nested in one: a string

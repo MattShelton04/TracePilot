@@ -150,3 +150,71 @@ fn a_custom_title_is_bookkeeping_not_a_user_turn() {
         .collect();
     assert_eq!(prompts, ["Add retries.", "Now the downloader."]);
 }
+
+#[test]
+fn compact_parse_matches_full_parse_summary_turns_and_metrics() {
+    use crate::provider::SessionProvider;
+    use crate::provider::claude_code::ClaudeCodeProvider;
+    use tracepilot_test_support::{claude_metrics, claude_scenarios};
+
+    for files in [
+        claude_metrics::snapshot_and_tail(true),
+        claude_metrics::rewound_edit(),
+        claude_metrics::resumed_across_days(true),
+        claude_scenarios::compaction_cycle(),
+        claude_scenarios::tool_hazards(),
+    ] {
+        let provider = ClaudeCodeProvider::new(files.root.path());
+        let locator = provider.discover(&|| false).unwrap().remove(0);
+        let strict = provider.load_snapshot(&locator, true, &|| false).unwrap();
+        let display = provider.load_snapshot(&locator, false, &|| false).unwrap();
+        assert_eq!(
+            serde_json::to_value(&strict.summary).unwrap(),
+            serde_json::to_value(&display.summary).unwrap()
+        );
+        assert_eq!(
+            serde_json::to_value(&strict.turns).unwrap(),
+            serde_json::to_value(&display.turns).unwrap()
+        );
+        assert_eq!(strict.metrics.is_some(), display.metrics.is_some());
+        if let (Some(a), Some(b)) = (strict.metrics, display.metrics) {
+            assert_eq!(a.segments.len(), b.segments.len());
+            for (sa, sb) in a.segments.iter().zip(&b.segments) {
+                assert_eq!(
+                    (
+                        sa.start,
+                        sa.end,
+                        sa.requests,
+                        sa.api_duration_ms,
+                        sa.partial
+                    ),
+                    (
+                        sb.start,
+                        sb.end,
+                        sb.requests,
+                        sb.api_duration_ms,
+                        sb.partial
+                    )
+                );
+                assert_eq!(
+                    serde_json::to_value(&sa.model_metrics).unwrap(),
+                    serde_json::to_value(&sb.model_metrics).unwrap()
+                );
+            }
+            assert_eq!(
+                serde_json::to_value(crate::models::session_summary::ShutdownMetrics::from(a))
+                    .unwrap(),
+                serde_json::to_value(crate::models::session_summary::ShutdownMetrics::from(b))
+                    .unwrap()
+            );
+        }
+        assert!(
+            strict
+                .events
+                .unwrap()
+                .iter()
+                .all(|e| e.raw.native.is_none()),
+            "strict indexing parse should drop raw native records"
+        );
+    }
+}

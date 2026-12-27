@@ -33,6 +33,11 @@ import { type MockRoutes, mockSessionId } from "./route.js";
 /** Commands from `sessions.ts`. */
 export const SESSION_ROUTES: MockRoutes = {
   list_sessions: () => MOCK_SESSIONS,
+  get_running_sessions: () =>
+    MOCK_SESSIONS.filter((s) => s.isRunning).map((s) => ({
+      id: s.id,
+      ...(s.runStatus ? { runStatus: s.runStatus } : {}),
+    })),
   get_session_detail: (args) => getMockSessionDetail(mockSessionId(args)),
   get_session_incidents: () => [
     {

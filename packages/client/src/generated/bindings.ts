@@ -23,6 +23,13 @@ export const commands = {
 	sdkBridgeMetrics: () => typedError<BridgeMetricsSnapshot, BindingsErrorIpc>(__TAURI_INVOKE("sdk_bridge_metrics")),
 	listSessions: (limit: number | null, repo: string | null, branch: string | null, hideEmpty: boolean | null) => typedError<SessionListItem[], BindingsErrorIpc>(__TAURI_INVOKE("list_sessions", { limit, repo, branch, hideEmpty })),
 	/**
+	 *  Lightweight liveness poll returning only currently running sessions.
+	 *
+	 *  Avoids transferring the entire multi-megabyte session list on idle
+	 *  auto-refresh ticks when no session files changed on disk.
+	 */
+	getRunningSessions: () => typedError<RunningSessionState[], BindingsErrorIpc>(__TAURI_INVOKE("get_running_sessions")),
+	/**
 	 *  Lightweight freshness probe: the session's `source_version` plus the
 	 *  legacy event-log size and mtime.
 	 */
@@ -247,6 +254,14 @@ export type GitInfo = {
 	branch: string | null,
 };
 
+/**
+ *  Payload emitted with `INDEXING_FINISHED` so views can skip redundant
+ *  cache invalidations and refetches when an incremental pass changed nothing.
+ */
+export type IndexingFinishedPayload = {
+	changed: boolean,
+};
+
 // Enriched indexing progress payload emitted via Tauri events.
 export type IndexingProgressPayload = {
 	// Sessions processed across every source.
@@ -405,6 +420,11 @@ export type RelatedPullRequestCount = {
 
 // What a running session's process is doing, when the source records it.
 export type RunStatus = "busy" | "waiting";
+
+// Compact liveness entry for a currently running session.
+export type RunningSessionState = {
+	id: SessionId,
+} & (ProviderRunState | null);
 
 //Validated session identifier (UUID format).
 export type SessionId = string;

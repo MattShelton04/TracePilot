@@ -28,7 +28,7 @@ pub(super) fn delete_child_rows(conn: &Connection, session_id: &str) -> Result<(
     ];
 
     for sql in DELETE_SQLS {
-        conn.execute(sql, [session_id])?;
+        conn.prepare_cached(sql)?.execute([session_id])?;
     }
     Ok(())
 }

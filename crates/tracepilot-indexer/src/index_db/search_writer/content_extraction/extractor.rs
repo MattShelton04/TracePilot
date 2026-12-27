@@ -4,7 +4,7 @@ use super::builder::SearchContentRowBuilder;
 use super::limits::*;
 use std::collections::HashMap;
 use tracepilot_core::parsing::events::{TypedEvent, TypedEventData};
-use tracepilot_core::turns::TurnReconstructor;
+use tracepilot_core::turns::TurnIndexTracker;
 use tracepilot_core::utils::truncate_utf8;
 
 /// Extract searchable content rows from a session's typed events.
@@ -33,9 +33,9 @@ pub(crate) fn extract_search_content_cancellable(
 ) -> Option<Vec<SearchContentRow>> {
     let session_id = session_id.as_str();
     let mut rows = Vec::with_capacity(events.len() / 2);
-    let mut turns = TurnReconstructor::with_agent_ownership(events);
-    let mut tool_names = HashMap::new();
-    let mut native_tool_names = HashMap::new();
+    let mut turns = TurnIndexTracker::with_agent_ownership(events);
+    let mut tool_names: HashMap<&str, &str> = HashMap::new();
+    let mut native_tool_names: HashMap<&str, &str> = HashMap::new();
     let mut pending_rows: Vec<SearchContentRow> = Vec::new();
 
     for (event_index, event) in events.iter().enumerate() {
@@ -44,7 +44,7 @@ pub(crate) fn extract_search_content_cancellable(
         }
         let ts_unix = event.raw.timestamp.map(|t| t.timestamp());
         let idx = event_index as i64;
-        turns.process(event, event_index);
+        turns.process(event);
         let turn = turns.content_turn_index(event).map(|index| index as i64);
         if let Some(active) = turns.active_turn_index() {
             for mut row in pending_rows.drain(..) {
@@ -111,19 +111,18 @@ pub(crate) fn extract_search_content_cancellable(
             }
 
             TypedEventData::ToolExecutionStart(d) => {
-                let name = d.tool_name.clone().unwrap_or_else(|| "unknown".to_string());
+                let name = d.tool_name.as_deref().unwrap_or("unknown");
 
                 // Remember tool name and turn for completion events
-                if let Some(ref id) = d.tool_call_id {
-                    tool_names.insert(id.clone(), name.clone());
-                    if let Some(native) = &d.native_tool_name {
-                        native_tool_names.insert(id.clone(), native.clone());
+                if let Some(id) = d.tool_call_id.as_deref() {
+                    tool_names.insert(id, name);
+                    if let Some(native) = d.native_tool_name.as_deref() {
+                        native_tool_names.insert(id, native);
                     }
                 }
 
                 // Skip tools that add negligible search value
-                let name_lower = name.to_lowercase();
-                if SKIP_TOOLS.iter().any(|s| s.to_lowercase() == name_lower) {
+                if SKIP_TOOLS.iter().any(|s| s.eq_ignore_ascii_case(name)) {
                     continue;
                 }
 
@@ -133,8 +132,12 @@ pub(crate) fn extract_search_content_cancellable(
                     if !args_text.is_empty() {
                         let truncated = truncate_utf8(&args_text, MAX_TOOL_CALL_BYTES);
                         let mut row = SearchContentRowBuilder::new(session_id, turn, idx, ts_unix)
-                            .with_tool_content("tool_call", Some(name), truncated.to_string());
-                        row.metadata_json = native_tool_metadata(d.native_tool_name.as_ref());
+                            .with_tool_content(
+                                "tool_call",
+                                Some(name.to_string()),
+                                truncated.to_string(),
+                            );
+                        row.metadata_json = native_tool_metadata(d.native_tool_name.as_deref());
                         rows.push(row);
                     }
                 }
@@ -143,18 +146,17 @@ pub(crate) fn extract_search_content_cancellable(
             TypedEventData::ToolExecutionComplete(d) => {
                 let tool_name = d
                     .tool_call_id
-                    .as_ref()
-                    .and_then(|id| tool_names.get(id))
-                    .cloned();
-                let name_lower = tool_name.as_deref().unwrap_or("").to_lowercase();
+                    .as_deref()
+                    .and_then(|id| tool_names.get(id).copied());
+                let name_str = tool_name.unwrap_or("");
                 let native_metadata = native_tool_metadata(
                     d.tool_call_id
-                        .as_ref()
-                        .and_then(|id| native_tool_names.get(id)),
+                        .as_deref()
+                        .and_then(|id| native_tool_names.get(id).copied()),
                 );
 
                 // Skip tools that add negligible search value
-                if SKIP_TOOLS.iter().any(|s| s.to_lowercase() == name_lower) {
+                if SKIP_TOOLS.iter().any(|s| s.eq_ignore_ascii_case(name_str)) {
                     continue;
                 }
 
@@ -166,7 +168,7 @@ pub(crate) fn extract_search_content_cancellable(
                         let mut row = SearchContentRowBuilder::new(session_id, turn, idx, ts_unix)
                             .with_tool_content(
                                 "tool_error",
-                                tool_name.clone(),
+                                tool_name.map(str::to_string),
                                 truncated.to_string(),
                             );
                         row.metadata_json = native_metadata;
@@ -178,20 +180,21 @@ pub(crate) fn extract_search_content_cancellable(
                 // Skip result-only tools (call is indexed, result is boilerplate)
                 if SKIP_RESULT_ONLY_TOOLS
                     .iter()
-                    .any(|s| s.to_lowercase() == name_lower)
+                    .any(|s| s.eq_ignore_ascii_case(name_str))
                 {
                     continue;
                 }
 
                 // Index successful tool results
                 if let Some(ref result) = d.result {
+                    let name_lower = name_str.to_ascii_lowercase();
                     let content = extract_tool_result(&name_lower, result);
                     if !content.is_empty() {
                         let truncated = truncate_utf8(&content, MAX_TOOL_RESULT_BYTES);
                         let mut row = SearchContentRowBuilder::new(session_id, turn, idx, ts_unix)
                             .with_tool_content(
                                 "tool_result",
-                                tool_name.clone(),
+                                tool_name.map(str::to_string),
                                 truncated.to_string(),
                             );
                         row.metadata_json = native_metadata;
@@ -287,6 +290,6 @@ pub(crate) fn extract_search_content_cancellable(
 /// Metadata naming a tool row's source-native tool (Claude Code's `Bash`),
 /// so results can show the name the session used. `tool_name` stays
 /// canonical for the `tool:` filter.
-fn native_tool_metadata(native: Option<&String>) -> Option<String> {
+fn native_tool_metadata(native: Option<&str>) -> Option<String> {
     native.map(|name| serde_json::json!({ "nativeToolName": name }).to_string())
 }

@@ -25,6 +25,7 @@ import type {
 } from "@/components/settings/formatDiagnosticsGroups";
 import { useScopedEventListener } from "@/composables/useScopedEventListener";
 import { plural } from "@/utils/format";
+import { isNoopIndexingFinished } from "@/utils/indexingEvents";
 
 const props = defineProps<{
   source: SessionSource;
@@ -55,8 +56,9 @@ async function load() {
   }
 }
 
-// Indexing records new observations, so reload when it finishes.
-const watchIndexUpdates = useScopedEventListener(IPC_EVENTS.INDEXING_FINISHED, () => {
+// Indexing records new observations, so reload when it finishes with changes.
+const watchIndexUpdates = useScopedEventListener(IPC_EVENTS.INDEXING_FINISHED, (event) => {
+  if (isNoopIndexingFinished(event)) return;
   void load();
 });
 

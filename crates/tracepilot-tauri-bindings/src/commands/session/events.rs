@@ -44,14 +44,14 @@ pub async fn get_session_events(
     let cache = cache.inner().clone();
 
     with_session_locator(&state, sid, move |session| {
-        let (all_events, _) = load_cached_typed_events(&cache, &session)?;
+        let all_events = super::shared::load_cached_raw_events(&cache, &session)?;
 
         let all_event_types: Vec<String> = {
             let mut types = std::collections::BTreeSet::new();
             for event in all_events.iter() {
-                types.insert(event.event_type.to_string());
+                types.insert(event.event_type.as_str());
             }
-            types.into_iter().collect()
+            types.into_iter().map(str::to_owned).collect()
         };
 
         let (events, total_count, has_more) =
@@ -77,29 +77,28 @@ fn page_events(
     offset: Option<u32>,
     limit: Option<u32>,
 ) -> (Vec<EventItem>, usize, bool) {
-    let matching: Vec<(usize, &TypedEvent)> = all_events
-        .iter()
-        .enumerate()
-        .filter(|(_, e)| event_type.is_none_or(|t| e.event_type.to_string() == t))
-        .collect();
-
-    let total_count = matching.len();
     let offset = offset.unwrap_or(0) as usize;
-    let limit = limit.unwrap_or(total_count as u32) as usize;
-    let start = offset.min(total_count);
-    let end = start.saturating_add(limit).min(total_count);
-
-    let items = matching[start..end]
-        .iter()
-        .map(|&(index, event)| EventItem {
+    let end = offset.saturating_add(limit.map_or(usize::MAX, |n| n as usize));
+    let mut total_count = 0;
+    let mut items = Vec::new();
+    for (index, event) in all_events.iter().enumerate() {
+        if event_type.is_some_and(|kind| event.event_type.as_str() != kind) {
+            continue;
+        }
+        let position = total_count;
+        total_count += 1;
+        if !(offset..end).contains(&position) {
+            continue;
+        }
+        items.push(EventItem {
             index,
-            event_type: event.event_type.to_string(),
+            event_type: event.event_type.as_str().to_owned(),
             timestamp: event.raw.timestamp.as_ref().map(|ts| ts.to_rfc3339()),
             id: event.raw.id.clone(),
             parent_id: event.raw.parent_id.clone(),
             data: event.raw.data.clone(),
-        })
-        .collect();
+        });
+    }
     (items, total_count, end < total_count)
 }
 

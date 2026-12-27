@@ -43,7 +43,7 @@ pub async fn search_content(
 
     blocking_cmd!({
         let start = std::time::Instant::now();
-        let db = tracepilot_indexer::index_db::IndexDb::open_readonly(&index_path)?;
+        let db = crate::helpers::open_pooled_readonly(&index_path)?;
 
         let filters = tracepilot_indexer::SearchFilters {
             content_types: content_types.unwrap_or_default(),

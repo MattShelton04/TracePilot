@@ -2,7 +2,7 @@ use std::path::Path;
 
 use crate::error::Result;
 use crate::models::session_summary::SessionSummary;
-use crate::parsing::events::{TypedEvent, parse_typed_events};
+use crate::parsing::events::{TypedEvent, parse_typed_events, parse_typed_events_compact};
 
 use super::artifacts::apply_artifact_flags;
 use super::enrichment::apply_workspace_event_enrichment;
@@ -65,7 +65,12 @@ fn load_session_summary_impl(session_dir: &Path, retain_events: bool) -> Result<
     if events_path.exists() {
         summary.has_events = true;
 
-        match parse_typed_events(&events_path) {
+        let parsed = if retain_events {
+            parse_typed_events(&events_path)
+        } else {
+            parse_typed_events_compact(&events_path)
+        };
+        match parsed {
             Ok(parsed) => {
                 let typed_events = parsed.events;
                 diagnostics_out = Some(parsed.diagnostics);

@@ -164,14 +164,9 @@ pub(crate) fn ensure_same_source(
     conn: &Connection,
     session_id: &str,
     incoming: SessionSource,
-) -> Result<()> {
-    let existing: Option<String> = conn
-        .query_row(
-            "SELECT source FROM sessions WHERE id = ?1",
-            [session_id],
-            |row| row.get(0),
-        )
-        .optional()?;
+) -> Result<bool> {
+    let mut stmt = conn.prepare_cached("SELECT source FROM sessions WHERE id = ?1")?;
+    let existing: Option<String> = stmt.query_row([session_id], |row| row.get(0)).optional()?;
     match existing {
         Some(existing) if existing != incoming.as_str() => {
             tracing::warn!(
@@ -186,7 +181,8 @@ pub(crate) fn ensure_same_source(
                 incoming: incoming.as_str().to_string(),
             })
         }
-        _ => Ok(()),
+        Some(_) => Ok(true),
+        None => Ok(false),
     }
 }
 
@@ -225,16 +221,18 @@ impl IndexDb {
         self.conn.execute_batch("SAVEPOINT upsert_session")?;
 
         let result = (|| -> Result<()> {
-            ensure_same_source(&self.conn, &session_id, identity.source)?;
-            // Delete child table rows first
-            child_rows::delete_child_rows(&self.conn, &session_id)?;
+            let existed = ensure_same_source(&self.conn, &session_id, identity.source)?;
+            // Brand-new sessions have no child rows yet; skip all 14 DELETEs.
+            if existed {
+                child_rows::delete_child_rows(&self.conn, &session_id)?;
+            }
             // NOTE: search_content is NOT deleted here — it's managed by Phase 2 (search_writer).
             // Phase 2 may not run immediately (semaphore busy), so deleting here would
             // leave a gap where the session has no search content until the next Phase 2 cycle.
             // The CASCADE FK on sessions.id handles cleanup when sessions are truly removed.
 
             // UPSERT the session row
-            self.conn.execute(
+            let mut upsert = self.conn.prepare_cached(
                 "INSERT INTO sessions (
                     id, path, summary, repository, branch, cwd, host_type,
                     created_at, updated_at, event_count, turn_count,
@@ -281,47 +279,47 @@ impl IndexDb {
                     source_format_version=excluded.source_format_version,
                     cost_usd=excluded.cost_usd,
                     indexed_at=excluded.indexed_at",
-                params![
-                    summary.id,
-                    session_path.to_string_lossy().to_string(),
-                    summary.summary,
-                    summary.repository,
-                    summary.branch,
-                    summary.cwd,
-                    summary.host_type,
-                    summary.created_at.map(|d| d.to_rfc3339()),
-                    summary.updated_at.map(|d| d.to_rfc3339()),
-                    summary.event_count.map(|c| c as i64),
-                    summary.turn_count.map(|c| c as i64),
-                    analytics.current_model,
-                    analytics.copilot_version,
-                    analytics.total_premium_requests,
-                    analytics.total_api_duration_ms,
-                    analytics.total_nano_aiu,
-                    analytics.workspace_mtime,
-                    analytics.total_tokens,
-                    analytics.total_cost,
-                    analytics.tool_call_count,
-                    analytics.lines_added,
-                    analytics.lines_removed,
-                    analytics.events_mtime,
-                    analytics.events_size,
-                    analytics_version(identity.source),
-                    analytics.error_count,
-                    analytics.rate_limit_count,
-                    analytics.compaction_count,
-                    analytics.truncation_count,
-                    analytics.total_compaction_input,
-                    analytics.total_compaction_output,
-                    source_fingerprint,
-                    identity.source.as_str(),
-                    identity.parent_session_id,
-                    identity.role.as_str(),
-                    identity.role.hidden_by_default(),
-                    identity.source_format_version,
-                    analytics.total_cost_usd,
-                ],
             )?;
+            upsert.execute(params![
+                summary.id,
+                session_path.to_string_lossy().to_string(),
+                summary.summary,
+                summary.repository,
+                summary.branch,
+                summary.cwd,
+                summary.host_type,
+                summary.created_at.map(|d| d.to_rfc3339()),
+                summary.updated_at.map(|d| d.to_rfc3339()),
+                summary.event_count.map(|c| c as i64),
+                summary.turn_count.map(|c| c as i64),
+                analytics.current_model,
+                analytics.copilot_version,
+                analytics.total_premium_requests,
+                analytics.total_api_duration_ms,
+                analytics.total_nano_aiu,
+                analytics.workspace_mtime,
+                analytics.total_tokens,
+                analytics.total_cost,
+                analytics.tool_call_count,
+                analytics.lines_added,
+                analytics.lines_removed,
+                analytics.events_mtime,
+                analytics.events_size,
+                analytics_version(identity.source),
+                analytics.error_count,
+                analytics.rate_limit_count,
+                analytics.compaction_count,
+                analytics.truncation_count,
+                analytics.total_compaction_input,
+                analytics.total_compaction_output,
+                source_fingerprint,
+                identity.source.as_str(),
+                identity.parent_session_id,
+                identity.role.as_str(),
+                identity.role.hidden_by_default(),
+                identity.source_format_version,
+                analytics.total_cost_usd,
+            ])?;
 
             child_rows::write_child_rows(&self.conn, &session_id, analytics)?;
             agent_runs::write_agent_rows(&self.conn, &session_id, &analytics.agent_runs)?;
@@ -330,7 +328,7 @@ impl IndexDb {
                 &session_id,
                 &analytics.skill_invocations,
             )?;
-            format_observations::write(&self.conn, &session_id, prepared.format.as_ref())?;
+            format_observations::write(&self.conn, &session_id, prepared.format.as_ref(), existed)?;
             pull_requests::write(&self.conn, &session_id, &prepared.pull_requests)?;
 
             Ok(())
@@ -362,6 +360,38 @@ impl IndexDb {
         let (provider, mut locator) = copilot_session(session_path);
         locator.id = session_id.clone();
         self.session_is_stale(provider.as_ref(), &locator)
+    }
+
+    /// Load `(source_fingerprint, analytics_version)` for every indexed session
+    /// in one query so incremental Phase 1 avoids N+1 SQL lookups while
+    /// preserving exact `WHERE id = ?1` semantics across sources.
+    pub(crate) fn load_session_staleness_map(
+        &self,
+    ) -> Result<std::collections::HashMap<String, (Option<String>, i64)>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, source_fingerprint, COALESCE(analytics_version, 0) FROM sessions",
+        )?;
+        let rows = stmt.query_map([], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                (row.get::<_, Option<String>>(1)?, row.get::<_, i64>(2)?),
+            ))
+        })?;
+        let mut map = std::collections::HashMap::new();
+        for row in rows {
+            let (id, val) = row?;
+            map.insert(id, val);
+        }
+        Ok(map)
+    }
+
+    /// Load session ids whose stored format observations list `api-request%`.
+    pub(crate) fn load_request_record_sessions(&self) -> Result<std::collections::HashSet<String>> {
+        format_observations::load_request_record_sessions(&self.conn)
+    }
+
+    pub(crate) fn session_analytics_version(source: SessionSource) -> i64 {
+        analytics_version(source)
     }
 
     /// Whether the source fingerprint changed since the session was indexed,
