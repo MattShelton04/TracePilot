@@ -18,7 +18,10 @@ pub fn configure_connection(conn: &Connection) -> rusqlite::Result<()> {
         "PRAGMA journal_mode=WAL;
          PRAGMA synchronous=NORMAL;
          PRAGMA foreign_keys=ON;
-         PRAGMA busy_timeout=5000;",
+         PRAGMA busy_timeout=5000;
+         PRAGMA journal_size_limit=67108864;
+         PRAGMA wal_autocheckpoint=4000;
+         PRAGMA mmap_size=268435456;",
     )
 }
 

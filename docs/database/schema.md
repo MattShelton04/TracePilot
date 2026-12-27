@@ -1,6 +1,6 @@
 # `index.db` schema reference
 
-This is every table, column and index in the session index as of migration 27.
+This is every table, column and index in the session index as of migration 28.
 [README.md](README.md) explains the design. The DDL lives in
 [`migrations/`](../../crates/tracepilot-indexer/src/index_db/migrations/).
 `schema_doc_matches_migrations` compares this page with a freshly migrated
@@ -223,7 +223,6 @@ The totals on `sessions` are not capped.
 | `detail_json` | TEXT | The source event's data as JSON. Most of this table's size. |
 
 Indexes: `idx_session_incidents_session` serves `WHERE session_id = ? ORDER BY timestamp`.
-`idx_session_incidents_type` has no reader.
 
 ### `session_cache_windows`
 
@@ -486,10 +485,9 @@ error and so on), written by the search pass. It is about 80% of the file.
 | `metadata_json` | TEXT | Per-kind extras (native tool name, checkpoint number, system role). |
 
 Indexes:
-- `idx_search_content_session_ts_type`: per-session filters and ordering, and per-session deletes and cascades.
-- `idx_search_content_session_event`: the context before and after a hit (`session_id = ? AND event_index < ?`).
+- `idx_search_content_session_ts_type`: per-session filters, hit context lookups, repository-filtered browse, and per-session deletes/cascades.
 - `idx_search_content_type_ts`: content-type filter in time order.
-- `idx_search_content_tool`: tool filter and tool facets.
+- `idx_search_content_tool`: partial index (`WHERE tool_name IS NOT NULL`) for tool filters.
 - `idx_search_content_timestamp`: date-range browsing and time sorting.
 
 `search_content_ai`/`_au`/`_ad` keep `search_fts` and `session_search_facets` in sync.

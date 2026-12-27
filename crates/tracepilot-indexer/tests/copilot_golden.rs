@@ -241,7 +241,7 @@ fn dump_tables(db_path: &Path, root: &Path) -> Value {
         }
         if table == "schema_version" {
             let newest = rows.iter().filter_map(|r| r["version"].as_i64()).max();
-            assert_eq!(newest, Some(27));
+            assert_eq!(newest, Some(28));
             rows.retain(|r| r["version"].as_i64() <= Some(GOLDEN_SCHEMA_VERSION));
         }
         rows.sort_by_key(|row| row.to_string());

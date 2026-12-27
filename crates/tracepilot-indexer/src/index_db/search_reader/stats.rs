@@ -63,19 +63,44 @@ impl IndexDb {
     /// large index), and Copilot's use of a tool from comparing its indexed
     /// row count with the rows other sources wrote.
     pub fn search_tool_names(&self) -> Result<Vec<SearchToolName>> {
-        let mut stmt = self.conn.prepare(
-            "SELECT DISTINCT tool_name FROM search_content \
-             WHERE tool_name IS NOT NULL ORDER BY tool_name",
-        )?;
-        let mut names = stmt
-            .query_map([], |row| {
-                Ok(SearchToolName {
-                    name: row.get(0)?,
+        let use_facets = self.has_search_facets_table();
+        let (mut names, total_rows): (Vec<SearchToolName>, Vec<i64>) = if use_facets {
+            let mut stmt = self.conn.prepare(
+                "SELECT tool_name, SUM(row_count) FROM session_search_facets \
+                 WHERE tool_name != '' GROUP BY tool_name ORDER BY tool_name",
+            )?;
+            let pairs = stmt
+                .query_map([], |row| {
+                    Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
+                })?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            let mut names = Vec::with_capacity(pairs.len());
+            let mut totals = Vec::with_capacity(pairs.len());
+            for (name, total) in pairs {
+                names.push(SearchToolName {
+                    name,
                     native_names: Vec::new(),
                     sources: Vec::new(),
-                })
-            })?
-            .collect::<rusqlite::Result<Vec<_>>>()?;
+                });
+                totals.push(total);
+            }
+            (names, totals)
+        } else {
+            let mut stmt = self.conn.prepare(
+                "SELECT DISTINCT tool_name FROM search_content \
+                 WHERE tool_name IS NOT NULL ORDER BY tool_name",
+            )?;
+            let names = stmt
+                .query_map([], |row| {
+                    Ok(SearchToolName {
+                        name: row.get(0)?,
+                        native_names: Vec::new(),
+                        sources: Vec::new(),
+                    })
+                })?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            (names, Vec::new())
+        };
         let mut other_rows = vec![0_i64; names.len()];
 
         // CROSS JOIN keeps the session-first plan: each non-Copilot session's
@@ -115,19 +140,28 @@ impl IndexDb {
             }
         }
 
-        // Rows other sources did not write are Copilot's; counting one tool's
-        // rows reads only its index entries.
-        let mut count_stmt = self
-            .conn
-            .prepare("SELECT COUNT(*) FROM search_content WHERE tool_name = ?1")?;
-        for (entry, other) in names.iter_mut().zip(other_rows) {
-            if entry.sources.is_empty()
-                || count_stmt.query_row([&entry.name], |row| row.get::<_, i64>(0))? > other
-            {
-                entry.sources.push(SessionSource::Copilot);
+        // Rows other sources did not write are Copilot's.
+        if use_facets {
+            for ((entry, total), other) in names.iter_mut().zip(total_rows).zip(other_rows) {
+                if entry.sources.is_empty() || total > other {
+                    entry.sources.push(SessionSource::Copilot);
+                }
+                entry.sources.sort();
+                entry.native_names.sort();
             }
-            entry.sources.sort();
-            entry.native_names.sort();
+        } else {
+            let mut count_stmt = self
+                .conn
+                .prepare("SELECT COUNT(*) FROM search_content WHERE tool_name = ?1")?;
+            for (entry, other) in names.iter_mut().zip(other_rows) {
+                if entry.sources.is_empty()
+                    || count_stmt.query_row([&entry.name], |row| row.get::<_, i64>(0))? > other
+                {
+                    entry.sources.push(SessionSource::Copilot);
+                }
+                entry.sources.sort();
+                entry.native_names.sort();
+            }
         }
         Ok(names)
     }
