@@ -29,6 +29,8 @@ const MAIN_WINDOW_ONLY: Record<string, string> = {
   save_config: "one-time legacy localStorage migration, which the main window runs at startup",
   update_config: "pop-outs never persist preferences (stores/preferences/persistence.ts)",
   reindex_sessions: "sessions store reindex, called only from the session list",
+  get_running_sessions:
+    "only SessionListView calls ensureIndex, which polls running sessions after a no-op reindex",
   refresh_session_pull_requests:
     "pullRequestStatus store runs GitHub lookups only when useWindowRole().isMain()",
   refresh_list_pull_requests:
