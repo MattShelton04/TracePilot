@@ -208,14 +208,18 @@ fn tied_tool_facets_keep_the_legacy_top_twenty() {
         },
     ] {
         for query in [None, Some("benchmark"), Some("ties")] {
-            // Keep the pre-optimization joined GROUP BY/LIMIT as an oracle:
-            // compare order as well as membership where the last place ties.
+            // Compare against the joined GROUP BY/LIMIT oracle with a
+            // deterministic secondary key so rollup, FTS single-pass, and
+            // SQL fallback agree on tie-breaking where the 20th place ties.
             let (sql, params) =
                 SearchQueryBuilder::new("SELECT sc.tool_name, COUNT(*)", query.is_some())
                     .with_optional_fts_match(query)
                     .with_extra_where("sc.tool_name IS NOT NULL")
                     .with_filters(&filters, scope(&db, &filters).as_ref())
-                    .with_group_by("sc.tool_name", Some("ORDER BY COUNT(*) DESC"))
+                    .with_group_by(
+                        "sc.tool_name",
+                        Some("ORDER BY COUNT(*) DESC, sc.tool_name ASC"),
+                    )
                     .with_limit(20)
                     .build();
             let legacy = db

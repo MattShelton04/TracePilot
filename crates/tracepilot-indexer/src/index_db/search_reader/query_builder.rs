@@ -23,6 +23,7 @@ use crate::index_db::helpers::RepositoryScope;
 pub(super) struct SearchQueryBuilder {
     base_query: String,
     join_sessions: bool,
+    cross_join_sessions: bool,
     is_fts: bool,
     where_clauses: Vec<String>,
     params: Vec<Box<dyn ToSql>>,
@@ -41,6 +42,7 @@ impl SearchQueryBuilder {
         Self {
             base_query: base_select.to_string(),
             join_sessions: true,
+            cross_join_sessions: false,
             is_fts,
             where_clauses: Vec::new(),
             params: Vec::new(),
@@ -48,6 +50,15 @@ impl SearchQueryBuilder {
             limit: None,
             offset: None,
         }
+    }
+
+    /// Keep `search_content` as the outer loop when joining `sessions` so
+    /// browse-mode queries filtered only by low-selectivity `sessions.source`
+    /// stream from `idx_search_content_timestamp` instead of temp-sorting all
+    /// rows for that source.
+    pub(super) fn with_content_first_join(mut self) -> Self {
+        self.cross_join_sessions = true;
+        self
     }
 
     /// Aggregate only search-content columns. The enforced foreign key to
@@ -233,7 +244,11 @@ impl SearchQueryBuilder {
     pub(super) fn build(mut self) -> (String, Vec<Box<dyn ToSql>>) {
         let mut sql = format!("{} {}", self.base_query, build_from_clause(self.is_fts));
         if self.join_sessions {
-            sql.push_str(" JOIN sessions s ON s.id = sc.session_id");
+            if self.cross_join_sessions {
+                sql.push_str(" CROSS JOIN sessions s ON s.id = sc.session_id");
+            } else {
+                sql.push_str(" JOIN sessions s ON s.id = sc.session_id");
+            }
         }
 
         // Build WHERE clause

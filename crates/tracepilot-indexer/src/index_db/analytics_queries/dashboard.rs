@@ -123,12 +123,17 @@ pub(super) fn query_analytics(
         ))
     })?;
 
-    // Tokens by day — runs whose end_timestamp falls in the requested window.
-    let token_usage_by_day = query_day_bucketed(
+    // Tokens, activity, premium requests and provider USD by day — all four
+    // charts bucket runs by the day each one ended (`m.end_timestamp`), so one
+    // scan of `session_segments` computes all four series at once.
+    let daily_segments = query_day_bucketed(
         conn,
         DayBucketSpec {
             from_clause: SEGMENTS_JOIN_SESSIONS,
-            aggregate_expr: "COALESCE(SUM(m.total_tokens), 0)",
+            aggregate_expr: "COALESCE(SUM(m.total_tokens), 0), \
+                             COUNT(*), \
+                             COALESCE(SUM(m.total_premium_requests), 0.0), \
+                             SUM(m.cost_usd)",
             bucket_column: "m.end_timestamp",
         },
         &run_where,
@@ -136,55 +141,39 @@ pub(super) fn query_analytics(
         from_date,
         to_date,
         |row| {
-            Ok(DayTokens {
-                date: row.get(0)?,
-                tokens: row.get::<_, i64>(1)? as u64,
-            })
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, i64>(1)? as u64,
+                row.get::<_, u32>(2)?,
+                row.get::<_, f64>(3)?,
+                row.get::<_, Option<f64>>(4)?,
+            ))
         },
     )?;
-
-    // Activity (segments) by day — count segments by the day they *ended*.
-    // Using end_timestamp keeps the activity chart consistent with the token and cost
-    // charts (which also group by end_timestamp), so all three series agree on which
-    // day a segment belongs to.
-    let activity_per_day = query_day_bucketed(
-        conn,
-        DayBucketSpec {
-            from_clause: SEGMENTS_JOIN_SESSIONS,
-            aggregate_expr: "COUNT(*)",
-            bucket_column: "m.end_timestamp",
-        },
-        &run_where,
-        &run_values,
-        from_date,
-        to_date,
-        |row| {
-            Ok(DayActivity {
-                date: row.get(0)?,
-                count: row.get(1)?,
-            })
-        },
-    )?;
-
-    // Premium requests by day — runs whose end_timestamp falls in the window.
-    let cost_by_day = query_day_bucketed(
-        conn,
-        DayBucketSpec {
-            from_clause: SEGMENTS_JOIN_SESSIONS,
-            aggregate_expr: "COALESCE(SUM(m.total_premium_requests), 0.0)",
-            bucket_column: "m.end_timestamp",
-        },
-        &run_where,
-        &run_values,
-        from_date,
-        to_date,
-        |row| {
-            Ok(DayCost {
-                date: row.get(0)?,
-                cost: row.get(1)?,
-            })
-        },
-    )?;
+    let mut token_usage_by_day = Vec::with_capacity(daily_segments.len());
+    let mut activity_per_day = Vec::with_capacity(daily_segments.len());
+    let mut cost_by_day = Vec::with_capacity(daily_segments.len());
+    let mut cost_usd_by_day = Vec::new();
+    for (date, tokens, count, premium_cost, cost_usd) in daily_segments {
+        token_usage_by_day.push(DayTokens {
+            date: date.clone(),
+            tokens,
+        });
+        activity_per_day.push(DayActivity {
+            date: date.clone(),
+            count,
+        });
+        if let Some(cost) = cost_usd {
+            cost_usd_by_day.push(DayCost {
+                date: date.clone(),
+                cost,
+            });
+        }
+        cost_by_day.push(DayCost {
+            date,
+            cost: premium_cost,
+        });
+    }
     let model_usage_by_day = query_model_usage_by_day(
         conn,
         DayFilters {
@@ -224,17 +213,9 @@ pub(super) fn query_analytics(
              GROUP BY model_name, source ORDER BY 2 DESC"
     );
     let refs = to_refs(&models_values);
-    let model_distribution = query_model_distribution(conn, &mdist_sql, &refs)?;
+    let (model_distribution, total_cache_read_tokens, total_input_tokens) =
+        query_model_distribution(conn, &mdist_sql, &refs)?;
 
-    let cache_sql = format!(
-        "{models_cte}
-         SELECT COALESCE(SUM(cache_read_tokens), 0), COALESCE(SUM(input_tokens), 0) FROM mr"
-    );
-    let refs = to_refs(&models_values);
-    let (total_cache_read_tokens, total_input_tokens): (i64, i64) =
-        conn.query_row(&cache_sql, params_from_iter(refs.iter().copied()), |row| {
-            Ok((row.get(0)?, row.get(1)?))
-        })?;
     let total_cache_read_tokens = total_cache_read_tokens.max(0) as u64;
     let total_input_tokens = total_input_tokens.max(0) as u64;
     let cache_hit_rate = if total_input_tokens > 0 {
@@ -330,13 +311,7 @@ pub(super) fn query_analytics(
             from_date,
             to_date,
         )?,
-        cost_usd_by_day: super::source_cost::query_cost_usd_by_day(
-            conn,
-            &run_where,
-            &run_values,
-            from_date,
-            to_date,
-        )?,
+        cost_usd_by_day,
     })
 }
 

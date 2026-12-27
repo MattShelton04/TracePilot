@@ -7,7 +7,9 @@ use tracepilot_core::provider::SessionSource;
 use super::super::IndexDb;
 use super::super::batch_insert::batched_insert;
 use super::super::session_writer::ensure_same_source;
-use super::{SearchContentRow, extractor_version, is_searchable};
+use super::{
+    ALL_TRIGGERS, SearchContentRow, add_session_search_facets, extractor_version, is_searchable,
+};
 use crate::Result;
 
 impl IndexDb {
@@ -51,6 +53,9 @@ impl IndexDb {
                 self.conn
                     .prepare_cached("DELETE FROM search_content WHERE session_id = ?1")?
                     .execute([session_id.as_str()])?;
+                self.conn
+                    .prepare_cached("DELETE FROM session_search_facets WHERE session_id = ?1")?
+                    .execute([session_id.as_str()])?;
 
                 let non_empty: Vec<&SearchContentRow> =
                     rows.iter().filter(|r| is_searchable(r)).collect();
@@ -75,6 +80,7 @@ impl IndexDb {
                         },
                     )?;
                 }
+                add_session_search_facets(&self.conn, session_id.as_str(), &non_empty)?;
                 total_inserted += non_empty.len();
 
                 self.conn
@@ -94,39 +100,13 @@ impl IndexDb {
             self.conn
                 .execute_batch("INSERT INTO search_fts(search_fts) VALUES('rebuild');")?;
 
-            self.conn.execute_batch(
-                "CREATE TRIGGER search_content_ai AFTER INSERT ON search_content BEGIN
-                    INSERT INTO search_fts(rowid, content) VALUES (new.id, new.content);
-                 END;
-                 CREATE TRIGGER search_content_ad AFTER DELETE ON search_content BEGIN
-                    INSERT INTO search_fts(search_fts, rowid, content)
-                        VALUES ('delete', old.id, old.content);
-                 END;
-                 CREATE TRIGGER search_content_au AFTER UPDATE ON search_content BEGIN
-                    INSERT INTO search_fts(search_fts, rowid, content)
-                        VALUES ('delete', old.id, old.content);
-                    INSERT INTO search_fts(rowid, content) VALUES (new.id, new.content);
-                 END;",
-            )?;
+            self.conn.execute_batch(ALL_TRIGGERS)?;
 
             Ok(total_inserted)
         })();
 
         let restore_triggers = |conn: &rusqlite::Connection| {
-            if let Err(e) = conn.execute_batch(
-                "CREATE TRIGGER IF NOT EXISTS search_content_ai AFTER INSERT ON search_content BEGIN
-                    INSERT INTO search_fts(rowid, content) VALUES (new.id, new.content);
-                 END;
-                 CREATE TRIGGER IF NOT EXISTS search_content_ad AFTER DELETE ON search_content BEGIN
-                    INSERT INTO search_fts(search_fts, rowid, content)
-                        VALUES ('delete', old.id, old.content);
-                 END;
-                 CREATE TRIGGER IF NOT EXISTS search_content_au AFTER UPDATE ON search_content BEGIN
-                    INSERT INTO search_fts(search_fts, rowid, content)
-                        VALUES ('delete', old.id, old.content);
-                    INSERT INTO search_fts(rowid, content) VALUES (new.id, new.content);
-                 END;",
-            ) {
+            if let Err(e) = conn.execute_batch(ALL_TRIGGERS) {
                 tracing::warn!(error = %e, "Failed to restore FTS triggers after bulk write rollback");
             }
         };

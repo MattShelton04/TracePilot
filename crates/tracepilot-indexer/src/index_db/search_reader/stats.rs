@@ -12,36 +12,25 @@ use crate::index_db::row_helpers::context_snippet_from_row;
 impl IndexDb {
     /// Number of rows in the search content table.
     pub fn search_content_row_count(&self) -> Result<usize> {
-        let rows: i64 = self
-            .conn
-            .query_row("SELECT COUNT(*) FROM search_content", [], |row| row.get(0))?;
+        let sql = if self.has_search_facets_table() {
+            "SELECT COALESCE(SUM(row_count), 0) FROM session_search_facets"
+        } else {
+            "SELECT COUNT(*) FROM search_content"
+        };
+        let rows: i64 = self.conn.query_row(sql, [], |row| row.get(0))?;
         Ok(usize::try_from(rows).unwrap_or(0))
     }
 
     /// Get statistics about the search index.
     pub fn search_stats(&self) -> Result<SearchStats> {
-        let total_rows: i64 =
-            self.conn
-                .query_row("SELECT COUNT(*) FROM search_content", [], |row| row.get(0))?;
+        let content_type_counts = self.query_content_type_facets()?;
+        let total_rows: i64 = content_type_counts.iter().map(|(_, count)| *count).sum();
 
-        let indexed_sessions: i64 = self.conn.query_row(
-            "SELECT COUNT(*) FROM sessions WHERE search_indexed_at IS NOT NULL",
+        let (total_sessions, indexed_sessions): (i64, i64) = self.conn.query_row(
+            "SELECT COUNT(*), COUNT(search_indexed_at) FROM sessions",
             [],
-            |row| row.get(0),
+            |row| Ok((row.get(0)?, row.get(1)?)),
         )?;
-
-        let total_sessions: i64 =
-            self.conn
-                .query_row("SELECT COUNT(*) FROM sessions", [], |row| row.get(0))?;
-
-        let mut stmt = self.conn.prepare(
-            "SELECT content_type, COUNT(*) FROM search_content GROUP BY content_type ORDER BY COUNT(*) DESC",
-        )?;
-        let rows = stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
-        let mut content_type_counts = Vec::new();
-        for row in rows {
-            content_type_counts.push(row?);
-        }
 
         Ok(SearchStats {
             total_rows,
@@ -179,33 +168,18 @@ impl IndexDb {
     /// indexing. It can't see an index whose rows hold stale text; use
     /// [`Self::fts_integrity_check`] for that.
     pub fn fts_health(&self) -> Result<FtsHealthInfo> {
-        let total_content_rows: i64 =
-            self.conn
-                .query_row("SELECT COUNT(*) FROM search_content", [], |r| r.get(0))?;
         let fts_index_rows: i64 =
             self.conn
                 .query_row("SELECT COUNT(*) FROM search_fts", [], |r| r.get(0))?;
-        let indexed_sessions: i64 = self.conn.query_row(
-            "SELECT COUNT(*) FROM sessions WHERE search_indexed_at IS NOT NULL",
+        let (total_sessions, indexed_sessions): (i64, i64) = self.conn.query_row(
+            "SELECT COUNT(*), COUNT(search_indexed_at) FROM sessions",
             [],
-            |r| r.get(0),
+            |r| Ok((r.get(0)?, r.get(1)?)),
         )?;
-        let total_sessions: i64 =
-            self.conn
-                .query_row("SELECT COUNT(*) FROM sessions", [], |r| r.get(0))?;
         let pending_sessions = total_sessions - indexed_sessions;
+        let content_types = self.query_content_type_facets()?;
+        let total_content_rows: i64 = content_types.iter().map(|(_, count)| *count).sum();
         let in_sync = total_content_rows == fts_index_rows && pending_sessions == 0;
-        let content_types: Vec<(String, i64)> = {
-            let mut stmt = self.conn.prepare(
-                "SELECT content_type, COUNT(*) FROM search_content GROUP BY content_type ORDER BY COUNT(*) DESC"
-            )?;
-            let rows = stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
-            let mut content_types = Vec::new();
-            for row in rows {
-                content_types.push(row?);
-            }
-            content_types
-        };
         let db_size: i64 = self.conn.query_row(
             "SELECT page_count * page_size FROM pragma_page_count(), pragma_page_size()",
             [],

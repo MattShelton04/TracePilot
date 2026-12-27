@@ -1,6 +1,6 @@
 # `index.db` schema reference
 
-This is every table, column and index in the session index as of migration 26.
+This is every table, column and index in the session index as of migration 27.
 [README.md](README.md) explains the design. The DDL lives in
 [`migrations/`](../../crates/tracepilot-indexer/src/index_db/migrations/).
 `schema_doc_matches_migrations` compares this page with a freshly migrated
@@ -492,7 +492,22 @@ Indexes:
 - `idx_search_content_tool`: tool filter and tool facets.
 - `idx_search_content_timestamp`: date-range browsing and time sorting.
 
-`search_content_ai`/`_au`/`_ad` keep `search_fts` in sync.
+`search_content_ai`/`_au`/`_ad` keep `search_fts` and `session_search_facets` in sync.
+
+### `session_search_facets`
+
+Per-session row counts grouped by `(content_type, tool_name)` (`WITHOUT ROWID`),
+kept in lockstep with `search_content` by triggers and the batch search writer.
+Serves browse-mode facets, unfiltered counts and search statistics without
+scanning `search_content`.
+Primary key: `(session_id, content_type, tool_name)`.
+
+| Column | Type | Meaning |
+| --- | --- | --- |
+| `session_id` | TEXT NOT NULL | Owning session. |
+| `content_type` | TEXT NOT NULL | Same kind as `search_content.content_type`. |
+| `tool_name` | TEXT NOT NULL | Canonical tool name, or `''` when `search_content.tool_name` is NULL. |
+| `row_count` | INTEGER NOT NULL | Number of matching rows in `search_content`. |
 
 ### `search_fts`
 

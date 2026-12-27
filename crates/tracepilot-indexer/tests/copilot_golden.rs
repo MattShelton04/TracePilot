@@ -173,6 +173,36 @@ fn dump_tables(db_path: &Path, root: &Path) -> Value {
             assert_eq!(rows, 0, "Copilot wrote rows to {table}");
             continue;
         }
+        if table == "session_search_facets" {
+            let expected: Vec<(String, String, String, i64)> = conn
+                .prepare(
+                    "SELECT session_id, content_type, COALESCE(tool_name, ''), COUNT(*)
+                     FROM search_content
+                     GROUP BY session_id, content_type, COALESCE(tool_name, '')
+                     ORDER BY 1, 2, 3",
+                )
+                .unwrap()
+                .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
+                .unwrap()
+                .collect::<Result<_, _>>()
+                .unwrap();
+            let actual: Vec<(String, String, String, i64)> = conn
+                .prepare(
+                    "SELECT session_id, content_type, tool_name, row_count
+                     FROM session_search_facets
+                     ORDER BY 1, 2, 3",
+                )
+                .unwrap()
+                .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
+                .unwrap()
+                .collect::<Result<_, _>>()
+                .unwrap();
+            assert_eq!(
+                actual, expected,
+                "session_search_facets drifted from search_content"
+            );
+            continue;
+        }
         let mut stmt = conn.prepare(&format!("SELECT * FROM \"{table}\"")).unwrap();
         let columns: Vec<String> = stmt.column_names().iter().map(|c| c.to_string()).collect();
         let post_golden = post_golden_session_columns();
@@ -211,7 +241,7 @@ fn dump_tables(db_path: &Path, root: &Path) -> Value {
         }
         if table == "schema_version" {
             let newest = rows.iter().filter_map(|r| r["version"].as_i64()).max();
-            assert_eq!(newest, Some(26));
+            assert_eq!(newest, Some(27));
             rows.retain(|r| r["version"].as_i64() <= Some(GOLDEN_SCHEMA_VERSION));
         }
         rows.sort_by_key(|row| row.to_string());

@@ -56,11 +56,87 @@ pub const CURRENT_EXTRACTOR_VERSION: i64 = 5;
 /// v10: tool results drop their key names, as Copilot's v5 does.
 const CLAUDE_CODE_EXTRACTOR_VERSION: i64 = 10;
 
-/// The FTS insert trigger, as migration 9 defines it.
+/// The FTS + facet insert trigger, as migration 27 defines it.
 const INSERT_TRIGGER: &str =
     "CREATE TRIGGER IF NOT EXISTS search_content_ai AFTER INSERT ON search_content BEGIN
         INSERT INTO search_fts(rowid, content) VALUES (new.id, new.content);
+        INSERT INTO session_search_facets(session_id, content_type, tool_name, row_count)
+            VALUES (new.session_id, new.content_type, COALESCE(new.tool_name, ''), 1)
+            ON CONFLICT(session_id, content_type, tool_name)
+            DO UPDATE SET row_count = row_count + 1;
      END;";
+
+/// All three `search_content` sync triggers, as migration 27 defines them.
+pub(super) const ALL_TRIGGERS: &str =
+    "CREATE TRIGGER IF NOT EXISTS search_content_ai AFTER INSERT ON search_content BEGIN
+        INSERT INTO search_fts(rowid, content) VALUES (new.id, new.content);
+        INSERT INTO session_search_facets(session_id, content_type, tool_name, row_count)
+            VALUES (new.session_id, new.content_type, COALESCE(new.tool_name, ''), 1)
+            ON CONFLICT(session_id, content_type, tool_name)
+            DO UPDATE SET row_count = row_count + 1;
+     END;
+     CREATE TRIGGER IF NOT EXISTS search_content_ad AFTER DELETE ON search_content BEGIN
+        INSERT INTO search_fts(search_fts, rowid, content)
+            VALUES ('delete', old.id, old.content);
+        UPDATE session_search_facets
+            SET row_count = row_count - 1
+            WHERE session_id = old.session_id
+              AND content_type = old.content_type
+              AND tool_name = COALESCE(old.tool_name, '');
+        DELETE FROM session_search_facets
+            WHERE session_id = old.session_id
+              AND content_type = old.content_type
+              AND tool_name = COALESCE(old.tool_name, '')
+              AND row_count <= 0;
+     END;
+     CREATE TRIGGER IF NOT EXISTS search_content_au AFTER UPDATE ON search_content BEGIN
+        INSERT INTO search_fts(search_fts, rowid, content)
+            VALUES ('delete', old.id, old.content);
+        INSERT INTO search_fts(rowid, content) VALUES (new.id, new.content);
+        UPDATE session_search_facets
+            SET row_count = row_count - 1
+            WHERE session_id = old.session_id
+              AND content_type = old.content_type
+              AND tool_name = COALESCE(old.tool_name, '');
+        DELETE FROM session_search_facets
+            WHERE session_id = old.session_id
+              AND content_type = old.content_type
+              AND tool_name = COALESCE(old.tool_name, '')
+              AND row_count <= 0;
+        INSERT INTO session_search_facets(session_id, content_type, tool_name, row_count)
+            VALUES (new.session_id, new.content_type, COALESCE(new.tool_name, ''), 1)
+            ON CONFLICT(session_id, content_type, tool_name)
+            DO UPDATE SET row_count = row_count + 1;
+     END;";
+
+/// Fold newly inserted `search_content` rows into `session_search_facets` in
+/// one compact upsert per `(content_type, tool_name)` while `search_content_ai`
+/// is suppressed for batch writes.
+pub(super) fn add_session_search_facets(
+    conn: &rusqlite::Connection,
+    session_id: &str,
+    rows: &[&SearchContentRow],
+) -> Result<()> {
+    if rows.is_empty() {
+        return Ok(());
+    }
+    let mut counts: std::collections::HashMap<(&'static str, &str), i64> =
+        std::collections::HashMap::with_capacity(16);
+    for row in rows {
+        let tool = row.tool_name.as_deref().unwrap_or("");
+        *counts.entry((row.content_type, tool)).or_insert(0) += 1;
+    }
+    let mut stmt = conn.prepare_cached(
+        "INSERT INTO session_search_facets(session_id, content_type, tool_name, row_count)
+         VALUES (?1, ?2, ?3, ?4)
+         ON CONFLICT(session_id, content_type, tool_name)
+         DO UPDATE SET row_count = row_count + excluded.row_count",
+    )?;
+    for ((content_type, tool_name), count) in counts {
+        stmt.execute(params![session_id, content_type, tool_name, count])?;
+    }
+    Ok(())
+}
 
 fn extractor_version(source: SessionSource) -> i64 {
     match source {
@@ -342,6 +418,7 @@ impl IndexDb {
                 },
             )?;
         }
+        add_session_search_facets(&self.conn, session_id.as_str(), added)?;
         tracepilot_core::parsing::snapshot::check_cancelled(is_cancelled)?;
         if manage_fts_trigger {
             // AUTOINCREMENT ids: this session's rows are exactly those above the
@@ -391,6 +468,7 @@ impl IndexDb {
         self.conn.execute_batch(
             "BEGIN;
              DELETE FROM search_content;
+             DELETE FROM session_search_facets;
              UPDATE sessions SET search_indexed_at = NULL, search_extractor_version = 0,
                 search_source_fingerprint = NULL;
              COMMIT;",
